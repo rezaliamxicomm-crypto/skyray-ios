@@ -171,7 +171,6 @@ final class AutoEngine {
     private static let backups = 3                        // the failover probes the line in use with this many other lines (3.1.0)
     private static let sweepTimeoutMs = 3_000             // every line at once: a line that says nothing in this long is no way out now
     private static let maxAtOnce = 12                     // …and never more lines than this in one measurement (the extension's memory)
-    private static let fallbackStepEvery = 4              // a search on the box's target asks the fallback at every such step
     private static let searchFirstStep: Double = 3        // a search that began with every line measured takes its first step this much later
     private static let markEvery: Double = 20             // the search's mark is written again this often
     private static let pullIdleMinMs = 4_000              // a pull's bytes may pause this long whatever stallSec says (the box may send 3: the alarm, not the proof)
@@ -901,9 +900,11 @@ final class AutoEngine {
         guard !which.isEmpty else { return }
         searchSteps += 1
         let scout = schedule.fallback && searchSteps % 10 == 0
-        // on the box's target, every fourth step asks the fallback instead (3.1.0): a search that holds must find out by itself that
-        // it is the target that is down, not the lines — until the hold a search ended at its first step and the next failover asked
-        let other = !schedule.fallback && searchSteps % AutoEngine.fallbackStepEvery == 0
+        // on the box's target, one step in every (lines / 2 + 1) asks the fallback instead (3.1.0): a search that holds must find
+        // out by itself that it is the target that is down, not the lines — until the hold a search ended at its first step and the
+        // next failover asked. That interval is about one round of the rotation (two lines a step) and never divides it evenly, so
+        // the fallback step moves through the rotation and every line gets it in turn
+        let other = !schedule.fallback && searchSteps % (lines.count / 2 + 1) == 0
         let url = (schedule.fallback && !scout) || other ? Etha.probeFallbackURL : Etha.probeURL
         measuring = true
         measureOnce(which, concurrency: which.count, url: url, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] out in
@@ -913,26 +914,43 @@ final class AutoEngine {
                 self.schedule.fallback = AutoSchedule.nextFallback(current: true, targetAnswered: back, fallbackAnswered: false)
                 if back { self.log.info("auto: the probe target answers again; measuring against it") }
             }
-            if other, which.contains(where: { self.answers(out, $0.id) }) {
-                self.schedule.fallback = true
-                self.log.warn("auto: no line answered the probe target and the fallback answers: measuring against the fallback until the target answers again")
+            // a line answered the fallback: is it the box's target that is down, or has the phone's network simply come back? The line
+            // that answered is asked on the target once, and only when the target stays silent through a line that carries do the
+            // probes move to the fallback (without that question a returning network would have read as "the target is down")
+            if other, let heard = which.first(where: { self.answers(out, $0.id) }) {
+                self.measureOnce([heard], concurrency: 1, url: Etha.probeURL, timeoutMs: min(self.policy.probeTimeoutSec * 1000, AutoEngine.sweepTimeoutMs), keepColds: false) { [weak self] check in
+                    guard let self = self else { return }
+                    if (check[heard.id] ?? -1) <= 0 {
+                        self.schedule.fallback = true
+                        self.log.warn("auto: \(heard.remark) answers the fallback and not the probe target: measuring against the fallback until the target answers again")
+                    }
+                    self.searchStepped(which, out: out)
+                }
+                return
             }
-            self.record(out, which: which, condemn: false)      // while searching no failure is held against a line
-            self.schedule.searchStep(now: AutoEngine.mono(), count: which.count, policy: self.policy, slow: self.hint?.outage ?? false)
-            if self.searchSteps % 30 == 0 { self.refreshHint() }
-            let found = which.first(where: { self.answers(out, $0.id) })
-            if let found = found, found.id != self.current {
-                self.switchTo(id: found.id, reason: "a line answers again")
-                self.decision.moved(now: AutoEngine.mono())
-                self.movedWhileSearching = true
-            }
-            self.measuring = false
-            // The search ends when a line ANSWERS — not when the memory stops saying "every line is out". No failure is held against a
-            // line while searching, nor by the measurement of every line that began the search, so that question is answered "no" at
-            // the first step: until 3.1.0 a search that began after a failover was given up some eight seconds later, on a dead line,
-            // and with it everything a search does stopped (the independent audit's second look, on Android: the same code here).
-            if found != nil { self.updateSearching() }
+            self.searchStepped(which, out: out)
         }
+    }
+
+    /// A search step's measurement has come back: nothing is held against a line; the first line that answered takes new
+    /// connections, and with it the search is over.
+    private func searchStepped(_ which: [Line], out: [String: Int64]) {
+        measuring = false
+        guard !stopped else { return }
+        record(out, which: which, condemn: false)               // while searching no failure is held against a line
+        schedule.searchStep(now: AutoEngine.mono(), count: which.count, policy: policy, slow: hint?.outage ?? false)
+        if searchSteps % 30 == 0 { refreshHint() }
+        let found = which.first(where: { answers(out, $0.id) })
+        if let found = found, found.id != current {
+            switchTo(id: found.id, reason: "a line answers again")
+            decision.moved(now: AutoEngine.mono())
+            movedWhileSearching = true
+        }
+        // The search ends when a line ANSWERS — not when the memory stops saying "every line is out". No failure is held against a
+        // line while searching, nor by the measurement of every line that began the search, so that question is answered "no" at
+        // the first step: until 3.1.0 a search that began after a failover was given up some eight seconds later, on a dead line,
+        // and with it everything a search does stopped (the independent audit's second look, on Android: the same code here).
+        if found != nil { updateSearching() }
     }
 
     // MARK: measuring
@@ -1104,6 +1122,7 @@ final class AutoEngine {
                 self.movedInPass = true
                 self.report(trigger: "auto", switched: true)
             }
+            if self.searching { self.updateSearching() }        // a manual test inside a search whose second look found a line: the search is over (a pull still out ends it at its own end)
         }
         return false
     }
