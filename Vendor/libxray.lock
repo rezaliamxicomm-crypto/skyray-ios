@@ -1,9 +1,10 @@
 # LibXray for SkyRay iOS: XTLS/libXray built by this repository (.github/workflows/libxray.yml, from
 # Vendor/libxray-source.lock) with the subscription fetch with Encrypted Client Hello (echfetch/) and Auto's balancer override
 # (libxray/autoctl_export.go) and the signed answer's check (echfetch/signature.go, 2.1) compiled in; since 3.1.0 the fetch
-# takes the largest answer its caller names (echfetch.go's maxBody: the tunnel fetches inside a small process).
+# takes the largest answer its caller names (echfetch.go's maxBody: the tunnel fetches inside a small process), reads the head through
+# a bound of its own, and takes only text.
 # scripts/fetch-libxray.sh downloads the release's zip and verifies it against this sha256.
-tag=libxray-v26.9.9-ech-bda1fe179c
-url=https://github.com/rezaliamxicomm-crypto/skyray-ios/releases/download/libxray-v26.9.9-ech-bda1fe179c/libxray-apple-cgo.zip
+tag=libxray-v26.9.9-ech-f9e4b6526f
+url=https://github.com/rezaliamxicomm-crypto/skyray-ios/releases/download/libxray-v26.9.9-ech-f9e4b6526f/libxray-apple-cgo.zip
 asset=libxray-apple-cgo.zip
-sha256=e7f2cfae00f266070d130dcd45c27a03934d572db72b5645641bb36dd9d4ccd3
+sha256=55fe375d00495eedf2a54c50a3d17c2a2becb3ebe8545050ddabb4069e550710
