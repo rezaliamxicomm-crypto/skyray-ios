@@ -61,7 +61,11 @@ final class EchFetchTests: XCTestCase {
         // the core reads these keys by name (echfetch.go's json tags): a renamed property would arrive empty
         let json = try XCTUnwrap(request.json())
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
-        XCTAssertEqual(Set(object.keys), ["url", "addresses", "pinnedAddresses", "resolvers", "lookupName", "pinnedKey", "userAgent", "timeoutMs", "interface", "plain", "headers", "signKeys"])
+        XCTAssertEqual(Set(object.keys), ["url", "addresses", "pinnedAddresses", "resolvers", "lookupName", "pinnedKey", "userAgent", "timeoutMs", "interface", "plain", "headers", "signKeys", "maxBody"])
+        XCTAssertEqual((object["maxBody"] as? NSNumber)?.int64Value, 0)         // no limit named: the core's own, 4 MiB (the app's fetch)
+        var small = request; small.maxBody = Etha.tunnelMaxBody                  // 3.1.0: the tunnel's own fetch names one — its process has about 50 MiB
+        let smallObject = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(small.json()).utf8)) as? [String: Any])
+        XCTAssertEqual((smallObject["maxBody"] as? NSNumber)?.int64Value, 512 * 1024)
         XCTAssertEqual(object["signKeys"] as? [String], Etha.signKeys)    // the box's two public keys: the core checks the answer's signature against them
         XCTAssertEqual(object["headers"] as? [String: String], [:])             // no report to carry: an empty map, the core ignores it
         XCTAssertEqual(object["plain"] as? Bool, false)                 // the ECH ways never ask for the plain one
