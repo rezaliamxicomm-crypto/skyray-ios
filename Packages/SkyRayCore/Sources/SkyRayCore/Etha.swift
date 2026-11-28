@@ -67,6 +67,8 @@ public enum Etha {
     public static let exitHeader = "x-etha-exit"              // the box's word of this phone's choice ("" = Auto)
     public static let exitSetHeader = "X-Etha-Exit-Set"       // this phone's choice on the next fetch (a code, or "auto"); the box renames the phone's user
     public static let appMinHeader = "x-etha-app-min"         // android=3.0.0;ios=3.0.0: below it the update screen
+    public static let appLatestHeader = "x-etha-app-latest"   // android=…;ios=…;play=… (3.1.0): the newest version each store carries — above this build, the Update button
+    public static let memHeader = "X-Etha-Mem"                // the tunnel's memory for the operator (3.1.0): now, its peak since it started, its own fetches, the ones it skipped for memory
     public static let modelHeader = "X-Etha-Model"            // the phone's model and OS version for the operator's device card (never an id)
     public static let osHeader = "X-Etha-OS"
     public static let probeBoxIP = "203.0.113.3"              // the box itself among the sheet's probes (an exit's is its own address, routed to its card)

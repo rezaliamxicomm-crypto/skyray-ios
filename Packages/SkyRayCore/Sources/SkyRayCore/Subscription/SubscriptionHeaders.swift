@@ -116,6 +116,7 @@ public enum SubscriptionHeaders {
         if let raw = headers[Etha.exitsHeader] { info.exits = Exits.parse(raw).isEmpty ? nil : raw.trimmingCharacters(in: .whitespaces); seen = true } else { info.exits = nil }
         if let raw = headers[Etha.exitHeader] { let t = raw.trimmingCharacters(in: .whitespaces); info.exit = t.isEmpty ? nil : t; seen = true } else { info.exit = nil }
         if let raw = headers[Etha.appMinHeader] { let t = raw.trimmingCharacters(in: .whitespaces); info.appMin = t.isEmpty ? nil : t; seen = true } else { info.appMin = nil }
+        if let raw = headers[Etha.appLatestHeader] { let t = raw.trimmingCharacters(in: .whitespaces); info.appLatest = t.isEmpty ? nil : t; seen = true } else { info.appLatest = nil }   // 3.1.0: the Update button
         if seen { info.infoUpdated = now }
         return seen
     }

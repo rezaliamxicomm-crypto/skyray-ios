@@ -11,7 +11,8 @@ struct RootView: View {
     }
 }
 
-/// The Android toolbar: the app's name, the settings gear at the end; Settings opens as its own screen with a back arrow.
+/// The toolbar: the app's name in the middle, the menu button at the end (3.1.0; the settings gear until then) — Settings opens
+/// as its own screen with a back arrow — and, while the App Store carries a newer version, "Update the app" at the start.
 struct MainView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showSettings = false
@@ -22,11 +23,12 @@ struct MainView: View {
                 .navigationTitle("SkyRay")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
+                    ToolbarItem(placement: .navigationBarLeading) {
+                        if model.updateAvailable { UpdatePill() }
+                    }
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button { showSettings = true } label: {
-                            Image(systemName: "gearshape.fill").foregroundColor(.onSurface)
-                        }
-                        .accessibilityLabel(Text(L("settings")))
+                        Button { showSettings = true } label: { MenuGlyph() }
+                            .accessibilityLabel(Text(L("settings")))
                     }
                 }
                 .background(

@@ -24,6 +24,16 @@ final class ExitsTests: XCTestCase {
         XCTAssertTrue(Exits.isBelow("3.0", min: "3.0.1"))
     }
 
+    func testTheUpdateButtonReadsTheAppStoresVersion() {
+        let h = "android=3.1.0;ios=3.1.1;play=3.0.4"                                   // X-Etha-App-Latest: the direct file, the App Store, Google Play
+        XCTAssertTrue(Exits.updateOffered(version: "3.1.0", latest: h, min: nil))       // the App Store carries 3.1.1
+        XCTAssertFalse(Exits.updateOffered(version: "3.1.1", latest: h, min: nil)); XCTAssertFalse(Exits.updateOffered(version: "3.2.0", latest: h, min: nil))
+        XCTAssertFalse(Exits.updateOffered(version: "3.0.2", latest: "android=3.1.0;play=3.1.0", min: nil))   // Android's stores say nothing of the App Store: no button to a store with nothing new
+        XCTAssertFalse(Exits.updateOffered(version: "3.0.2", latest: nil, min: nil)); XCTAssertFalse(Exits.updateOffered(version: "3.0.2", latest: "", min: ""))
+        XCTAssertTrue(Exits.updateOffered(version: "3.0.2", latest: nil, min: "android=3.1.0;ios=3.1.0"))     // the service's lowest version is above this build: the button is there too
+        XCTAssertFalse(Exits.updateOffered(version: "3.1.0", latest: "ios=abc", min: "android=3.1.0;ios=3.1.0"))
+    }
+
     func testAnotherCountryReloadsTheTunnelAndTheSameOneDoesNot() {
         XCTAssertTrue(Exits.moved(from: "ca", to: "us")); XCTAssertTrue(Exits.moved(from: "", to: "ca")); XCTAssertTrue(Exits.moved(from: "us", to: nil))   // a country, another, back to Auto
         XCTAssertFalse(Exits.moved(from: "us", to: "us")); XCTAssertFalse(Exits.moved(from: nil, to: "")); XCTAssertFalse(Exits.moved(from: "", to: nil))   // the same word: nothing to reload for

@@ -74,6 +74,12 @@ public enum Exits {
         return false
     }
 
+    /// The Update button is due (3.1.0): the App Store's newest version (X-Etha-App-Latest, the key `ios`), or failing that the
+    /// lowest version the service takes (X-Etha-App-Min), is above `version`.
+    public static func updateOffered(version: String, latest: String?, min: String?) -> Bool {
+        (minVersion(latest).map { isBelow(version, min: $0) } ?? false) || (minVersion(min).map { isBelow(version, min: $0) } ?? false)
+    }
+
     /// The device limit's signed 403 body (`{"detail":"devices","limit":2,"active":3}`) → (limit, active); nil for any other body.
     public static func devicesRefusal(_ body: String) -> (limit: Int, active: Int)? {
         guard body.range(of: "\"detail\"\\s*:\\s*\"devices\"", options: .regularExpression) != nil else { return nil }

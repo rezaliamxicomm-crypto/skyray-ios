@@ -26,6 +26,13 @@ enum TunnelError: Error, CustomStringConvertible {
 /// app's questions. Xray holds every line of the subscription behind one balancer, and AutoEngine holds the balancer
 /// to the best line by measuring through that Xray — so a change of line never restarts anything (Auto's design,
 /// 2026-10-29). Memory is the constraint (about 50 MiB for the whole process).
+///
+/// 3.1.0: while no line answers and the app is not on screen, this side also fetches the subscription by itself
+/// (tunnelFetch: the same code as the app's, Shared/SubscriptionImporter.swift) and reloads on the lines the box sends —
+/// until 3.0.2 a cut iPhone waited for its owner to open the app — and it loads the lines a fetch stored while the app
+/// was in the background (iOS's refresh). Both only while the app is not asking for the status (then the app does them),
+/// the fetch only while the footprint is below fetchCeilingMB, and neither while the phone sleeps (the engine's clock
+/// stops with it): nothing here runs while a line carries.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let store = SkyRayStore.appGroup()
     private lazy var log = RingLog(url: store.tunnelLogURL)
@@ -51,6 +58,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var lastGuardAt = Date.distantPast
     /// iOS kills the extension at about 50 MiB; Xray restarted in place (hev stays) costs a second.
     private let guardMB = 46.5
+    /// The tunnel fetches by itself only below this footprint (3.1.0): the fetch — two or three TLS connections in the Go
+    /// core, the lines rebuilt — and the reload that may follow need room under the system's limit.
+    private let fetchCeilingMB = 38.0
+    private var fetching = false
+    private var lastStatusAt = Date.distantPast      // the app last asked for the status then: while it asks, it is on screen and fetches by itself
+    private var tunnelFetches = 0
+    private var fetchSkips = 0
+    private var peakMB = 0.0
+    private var runningFingerprint: String?          // LineReport.fingerprint of the lines Xray holds: the stored set is compared with it
 
     // MARK: lifecycle
 
@@ -61,6 +77,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 self.log.error("start: no subscription"); completionHandler(TunnelError.noSubscription); return
             }
             self.lines = snapshot.lines.sorted { $0.order < $1.order }
+            self.runningFingerprint = LineReport.fingerprint(self.lines)
+            AppLog.shared = self.log                 // the shared fetch (3.1.0) writes its lines into the tunnel's log here
+            self.fetching = false; self.tunnelFetches = 0; self.fetchSkips = 0; self.peakMB = 0
             let wanted = (options?["lineId"] as? String) ?? self.store.selection.selectedLineId
             let line = self.lines.first { $0.id == wanted } ?? self.lines[0]
             self.log.info(String(format: "start: %ld lines, memory %.1f MiB", self.lines.count, MemoryFootprint.currentMB()))
@@ -77,7 +96,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         self.startHev()
                         let version = LibXrayBridge.xrayVersion()
                         self.store.updateTunnelState { $0.startedAt = Date(); $0.xrayVersion = version; $0.results = nil; $0.lastRoundAt = nil
-                                                       $0.searching = nil; $0.outage = nil; $0.failoverAt = nil; $0.latencyMs = nil; $0.latencyAt = nil; $0.expired = nil }
+                                                       $0.searching = nil; $0.outage = nil; $0.failoverAt = nil; $0.latencyMs = nil; $0.latencyAt = nil; $0.expired = nil
+                                                       $0.searchMark = nil; $0.peakMB = nil; $0.tunnelFetches = nil; $0.fetchSkips = nil }
                         self.log.info("tunnel up: xray \(version), fd \(fd), socks \(self.socksPort), api \(self.apiPort)")
                         self.startEngine(on: line, policy: AutoPolicy.parse(snapshot.info.autoPolicy), hint: Hint.parse(snapshot.info.hint))
                         self.startMemoryLog()
@@ -210,7 +230,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
 
     private func startEngine(on line: Line, policy: AutoPolicy, hint: Hint?) {
-        let members = lines.map { AutoEngine.Line(id: $0.id, remark: $0.remark, order: $0.order, probePort: probePorts[$0.id] ?? Etha.probePortFallback) }
+        let members = lines.map { AutoEngine.Line(id: $0.id, remark: $0.remark, order: $0.order, probePort: probePorts[$0.id] ?? Etha.probePortFallback,
+                                                  server: Backups.server(ofLink: $0.link)) }
         let engine = AutoEngine(queue: queue, store: store, log: log, lines: members, policy: policy, apiPort: apiPort, current: line.id,
                                 network: networkSignature, hint: hint,
                                 traffic: { [weak self] in
@@ -218,8 +239,96 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                     return (up: Int64(s?.txBytes ?? 0), down: Int64(s?.rxBytes ?? 0))
                                 },
                                 onSwitch: { [weak self] member, reason in self?.lineChanged(to: member, reason: reason) })
+        engine.onWantFetch = { [weak self] reason in self?.tunnelFetch(reason: reason) }   // 3.1.0: no line answers, or a dead line was left
         self.engine = engine
         engine.start()
+    }
+
+    // MARK: the tunnel's own fetch (3.1.0)
+
+    /// The app asked for the status within the last seconds: it is on screen, sees the same state and fetches by itself.
+    private var appIsWatching: Bool { Date().timeIntervalSince(lastStatusAt) < 15 }
+
+    /// The engine wants the subscription fetched again. Made here, by the tunnel's own process, unless the app is on screen,
+    /// a fetch is already out, the phone's code is not in the App Group yet, or the footprint is too near the limit — in
+    /// each of those the engine is told that no fetch was made and asks again in its own time (SearchFetch).
+    private func tunnelFetch(reason: String) {
+        guard !stopping, let engine = engine else { return }
+        if appIsWatching || fetching { engine.fetchDone(reason: reason, answered: nil); return }
+        guard let code = store.deviceCode, !code.isEmpty else {
+            log.warn("fetch (\(reason)): this phone's code is not in the App Group yet (the app has not been opened since the update): left to the app")
+            engine.fetchDone(reason: reason, answered: nil)
+            return
+        }
+        // the fetch names this build's version to the box, which refuses an old one with its own word — and that word marks the
+        // subscription as ended: never fetch as a version the bundle does not state
+        guard SubscriptionImporter.userAgent != Etha.userAgent(version: "0") else {
+            log.error("fetch (\(reason)): the extension's bundle states no version: no fetch from here")
+            engine.fetchDone(reason: reason, answered: nil)
+            return
+        }
+        let mb = MemoryFootprint.currentMB()
+        guard mb < fetchCeilingMB else {
+            fetchSkips += 1
+            let skipped = fetchSkips
+            store.updateTunnelState { $0.fetchSkips = skipped }
+            log.warn(String(format: "fetch (%@): not made, memory %.1f MiB is too near the limit", reason, mb))
+            engine.fetchDone(reason: reason, answered: nil)
+            return
+        }
+        fetching = true
+        tunnelFetches += 1
+        let made = tunnelFetches
+        store.updateTunnelState { $0.tunnelFetches = made }
+        log.info(String(format: "fetch (%@): the tunnel fetches the subscription by itself, memory %.1f MiB", reason, mb))
+        let importer = SubscriptionImporter(store: store, deviceCode: code, insideTunnel: true)
+        Task.detached(priority: .utility) { [weak self] in
+            var answered = true          // the box answered: its lines, or its own word
+            var expired = false
+            var failure = ""
+            do {
+                _ = try await importer.refresh()
+            } catch SubscriptionImporter.FetchError.network {
+                answered = false; failure = "no way reached the box"
+            } catch SubscriptionImporter.FetchError.expired {
+                expired = true; failure = "the box says the subscription ended"
+            } catch {
+                failure = "\(error)"
+            }
+            let wasAnswered = answered, wasExpired = expired, why = failure
+            self?.queue.async { self?.tunnelFetched(reason: reason, answered: wasAnswered, expired: wasExpired, failure: why) }
+        }
+    }
+
+    /// The tunnel's fetch ended: the engine paces its next call by whether the box answered; other lines → Xray reloads on them
+    /// (the engine that starts measures the new ones first); the same lines → the engine reads the fresh advice.
+    private func tunnelFetched(reason: String, answered: Bool, expired: Bool, failure: String) {
+        fetching = false
+        guard !stopping else { return }
+        log.info(String(format: "fetch (%@): %@, memory %.1f MiB", reason, failure.isEmpty ? "answered" : failure, MemoryFootprint.currentMB()))
+        engine?.fetchDone(reason: reason, answered: answered)
+        if expired { engine?.onExpired(); return }
+        guard answered, failure.isEmpty else { return }
+        if store.linesChanged {
+            let cut = store.exitMoved
+            store.linesChanged = false; store.exitMoved = false   // done here: the app has nothing left to tell the tunnel when it opens
+            log.info("fetch (\(reason)): the box sent other lines: reloading on them")
+            reloadLines(cut: cut)
+        } else {
+            engine?.onFetched()
+        }
+    }
+
+    /// The stored lines are not the ones Xray holds: a fetch stored them while nobody told the tunnel — iOS's background
+    /// refresh, which runs the app without its screen (until 3.0.2 they waited for the app to be opened). Looked at every
+    /// fifteen seconds beside the memory log, only while the app is not on screen (on screen it sends the reload itself).
+    private func loadStoredLinesIfNew() {
+        guard !stopping, !fetching, !appIsWatching, let stored = store.linesFingerprint, let running = runningFingerprint, stored != running else { return }
+        let cut = store.exitMoved
+        store.linesChanged = false; store.exitMoved = false
+        log.info("the stored lines are not the ones the tunnel holds (a fetch made while the app was not on screen): reloading on them")
+        reloadLines(cut: cut)
+        runningFingerprint = stored                               // whatever the reload made of them: looked at once, never in a loop
     }
 
     /// The engine moved new connections to another line: the App Group learns it and it becomes the selection (the
@@ -246,6 +355,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let keep = fresh.first { $0.id == engine?.current } ?? fresh.first { $0.id == active?.id } ?? fresh[0]
         engine?.stop(); engine = nil
         lines = fresh
+        runningFingerprint = LineReport.fingerprint(fresh)
         let missing = lines.filter { probePorts[$0.id] == nil }
         if !missing.isEmpty {
             let ports = (try? LibXrayBridge.getFreePorts(missing.count)) ?? missing.indices.map { Etha.probePortFallback + 64 + $0 }
@@ -327,8 +437,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         t.setEventHandler { [weak self] in
             guard let self = self else { return }
             let mb = MemoryFootprint.currentMB()
-            self.store.updateTunnelState { $0.footprintMB = mb }
+            if mb > self.peakMB { self.peakMB = mb }
+            let peak = self.peakMB
+            self.store.updateTunnelState { $0.footprintMB = mb; $0.peakMB = peak }
             self.memoryTicks += 1
+            if self.memoryTicks % 3 == 0 { self.loadStoredLinesIfNew() }
             let s = self.hev.stats()
             let line = self.active?.remark ?? "?"
             let text = String(format: "memory %.1f MiB on %@, tx %.1f MiB rx %.1f MiB", mb, line, Double(s.txBytes) / 1_048_576, Double(s.rxBytes) / 1_048_576)
@@ -352,7 +465,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         queue.async {
             let request = (try? JSONDecoder().decode(TunnelRequest.self, from: messageData)) ?? TunnelRequest(cmd: "status")
             let answer: () -> Void = { completionHandler?(try? JSONEncoder().encode(self.statusReply())) }
-            if request.cmd == "status" { self.engine?.noteWatched() }   // the app's chip is on screen: the line in use is kept fresh for it
+            if request.cmd == "status" { self.engine?.noteWatched(); self.lastStatusAt = Date() }   // the app's chip is on screen: the line in use is kept fresh for it, and the app does its own fetches (3.1.0)
             switch request.cmd {
             case "probe", "ping":   // since 2.0.0 one thing: every line measured through the running core, the answer says what it did
                 guard let engine = self.engine else { answer(); return }

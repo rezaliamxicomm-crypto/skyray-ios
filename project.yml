@@ -9,8 +9,8 @@ options:
   generateEmptyDirectories: false
 settings:
   base:
-    MARKETING_VERSION: "3.0.2"            # CI passes VERSION on the command line; keep in step by hand
-    CURRENT_PROJECT_VERSION: "150"        # an Xcode archive: above 3.0.0's 148; CI uses 100 + its run number
+    MARKETING_VERSION: "3.1.0"            # CI passes VERSION on the command line; keep in step by hand
+    CURRENT_PROJECT_VERSION: "160"        # an Xcode archive: above 3.0.2's 150; CI uses 100 + its run number
     SWIFT_VERSION: "5.10"
     SWIFT_STRICT_CONCURRENCY: minimal
     TARGETED_DEVICE_FAMILY: "1,2"         # iPhone and iPad: the store record shipped on iPad, an update may not drop it
@@ -38,6 +38,7 @@ targets:
     platform: iOS
     sources:
       - path: SkyRay
+      - path: Shared            # 3.1.0: the fetch, compiled into the app and into the tunnel (which fetches by itself while cut)
     dependencies:
       - package: SkyRayCore
       - package: SkyRayXray
@@ -56,6 +57,7 @@ targets:
     platform: iOS
     sources:
       - path: SkyRayTunnel
+      - path: Shared
       - path: Vendor/geo/geoip.dat
         buildPhase: resources
       - path: Vendor/geo/geosite.dat

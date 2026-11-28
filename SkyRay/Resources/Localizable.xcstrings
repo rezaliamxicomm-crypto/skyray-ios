@@ -491,19 +491,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Expired. Renew in the bot, then tap Refresh."
+            "value": "Expired. Renew in the bot, then tap Refetch."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "منقضی شده. در ربات تمدید کنید و سپس «بروزرسانی» را بزنید."
+            "value": "منقضی شده. در ربات تمدید کنید و سپس «دریافت دوباره» را بزنید."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Истекла. Продлите в боте, затем нажмите «Обновить»."
+            "value": "Истекла. Продлите в боте, затем нажмите «Получить заново»."
           }
         }
       }
@@ -583,19 +583,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Data: unknown until the next refresh"
+            "value": "Data: unknown until the next refetch"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "حجم: تا بروزرسانی بعدی نامشخص"
+            "value": "حجم: تا دریافت بعدی نامشخص"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Трафик: неизвестно до обновления"
+            "value": "Трафик: неизвестно до следующего получения"
           }
         }
       }
@@ -606,19 +606,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Refresh"
+            "value": "Refetch"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "بروزرسانی"
+            "value": "دریافت دوباره"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Обновить"
+            "value": "Получить заново"
           }
         }
       }
@@ -1924,19 +1924,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Updated %@"
+            "value": "Refetched %@"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "بروزرسانی %@"
+            "value": "آخرین دریافت %@"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Обновлено %@"
+            "value": "Получено %@"
           }
         }
       }
@@ -1946,19 +1946,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Not updated yet"
+            "value": "Not fetched yet"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "هنوز بروزرسانی نشده"
+            "value": "هنوز دریافت نشده"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ещё не обновлялось"
+            "value": "Ещё не получено"
           }
         }
       }
@@ -2084,19 +2084,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Tap Refresh. Still nothing? Tap Support."
+            "value": "Tap Refetch. Still nothing? Tap Support."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "«بروزرسانی» را بزنید. باز هم نشد؟ «پشتیبانی» را بزنید."
+            "value": "«دریافت دوباره» را بزنید. باز هم نشد؟ «پشتیبانی» را بزنید."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Нажмите «Обновить». Не помогло? Нажмите «Поддержка»."
+            "value": "Нажмите «Получить заново». Не помогло? Нажмите «Поддержка»."
           }
         }
       }
@@ -2626,6 +2626,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось сменить сервер. Попробуйте ещё раз."
+          }
+        }
+      }
+    },
+    "update.app": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the app"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "به‌روزرسانی برنامه"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновить приложение"
           }
         }
       }

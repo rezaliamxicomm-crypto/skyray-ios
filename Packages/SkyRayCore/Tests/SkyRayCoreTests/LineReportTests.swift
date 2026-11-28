@@ -95,6 +95,13 @@ final class LineReportTests: XCTestCase {
     }
 
     /// 3.0.2: the fetch adds whether the VPN is up when it carries the report; nothing is added to no report.
+    func testTheTunnelsMemoryForTheOperator() {
+        XCTAssertEqual(LineReport.memory(now: 23.44, peak: 31.02, fetches: 2, skips: 0), "now=23.4;peak=31.0;tf=2;sk=0")
+        XCTAssertEqual(LineReport.memory(now: 30, peak: nil, fetches: nil, skips: nil), "now=30.0;peak=30.0;tf=0;sk=0")
+        XCTAssertEqual(LineReport.memory(now: 30, peak: 12, fetches: 1, skips: 3), "now=30.0;peak=30.0;tf=1;sk=3")   // a peak below the present reading is the present reading
+        XCTAssertNil(LineReport.memory(now: nil, peak: 30, fetches: 1, skips: 0)); XCTAssertNil(LineReport.memory(now: -1, peak: 30, fetches: 1, skips: 0))
+    }
+
     func testTheFetchSaysWhetherTheVpnIsOn() {
         let report = "v=1;t=1800000000;trig=search;use=REALITY-relay-FRA4-443;sw=0;l=REALITY-relay-FRA4-443:-1"
         XCTAssertEqual(LineReport.withVpn(report, vpnUp: true), report + ";on=1")

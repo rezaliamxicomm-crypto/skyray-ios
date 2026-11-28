@@ -2,10 +2,15 @@ import Foundation
 import CryptoKit
 import SkyRayCore
 import SkyRayXray
-import UIKit
 
 /// Fetches the customer's link, reads the headers, turns every vless line into an Xray outbound (libXray,
 /// in this process) and writes the snapshot the tunnel reads.
+///
+/// Compiled into both targets since 3.1.0 (Shared/): the app fetches as before, and the tunnel fetches by itself while no
+/// line answers and the app is not on screen (`insideTunnel`; PacketTunnelProvider.tunnelFetch) — until 3.0.2 a cut iPhone
+/// waited for its owner to open the app. One code for both, so the order of the ways below is one order. What only the app
+/// can do (this phone's code from the Keychain, the background refresh, the words for an error) is in the app's own
+/// extension of this type (SkyRay/Model/SubscriptionImporter+App.swift).
 ///
 /// The link is fetched three ways at once (the operator's order of 2026-10-29): Encrypted Client Hello on the phone's
 /// own network and through the running tunnel start together, the link hop inside Iran (the core's plain fetch, the
@@ -34,10 +39,9 @@ struct SubscriptionImporter {
         return String(m.prefix(48))
     }
 
-    /// This phone's code for the box: the Keychain's, else the one made from the vendor identifier and kept from then on (DeviceCodeStore). Main thread.
-    static func phoneCode() -> String? {
-        DeviceCodeStore.code(fallback: DeviceCode.make(id: UIDevice.current.identifierForVendor?.uuidString, bundle: Bundle.main.bundleIdentifier ?? ""))
-    }
+    /// After a subscription was stored: the app asks iOS for its next background refresh here (installAppHooks); the tunnel
+    /// leaves it empty.
+    static var afterStore: ((SubscriptionInfo) -> Void)?
 
     /// The OS version for X-Etha-OS, read without UIKit (the background fetch runs off the main thread).
     static var osVersion: String {
@@ -69,14 +73,16 @@ struct SubscriptionImporter {
     }
 
     /// The ways of a fetch, in the order they start. tunnelUp: the ECH way through the tunnel exists only then.
+    /// tunnelWay: false inside the tunnel's own process (3.1.0) — its sockets leave by the phone's own network whatever they
+    /// ask, so there is no second way to try (and the tunnel it would go through is the one that does not carry).
     static func ways(url: String, token: String?, stored: [String], hops: [LinkHop], tunnelUp: Bool, physical: String?,
-                     headers: [String: String], hopHeadStartMs: Int64, userAgent: String) -> [Way] {
+                     headers: [String: String], hopHeadStartMs: Int64, userAgent: String, tunnelWay: Bool = true) -> [Way] {
         var out: [Way] = []
         // While our tunnel is up the app's own traffic runs through it: this way is bound to the phone's own interface.
         out.append(Way(name: "ECH on the phone's network", kind: "ech", startAfterMs: 0,
                        request: EchFetch.request(url: url, stored: stored, userAgent: userAgent, interface: tunnelUp ? (physical ?? "") : "",
                                                  timeoutMs: EchFetch.timeoutMs, headers: headers)))
-        if tunnelUp {
+        if tunnelUp, tunnelWay {
             out.append(Way(name: "ECH through the tunnel", kind: "tunnel", startAfterMs: 0,
                            request: EchFetch.request(url: url, stored: stored, userAgent: userAgent, interface: "",
                                                      timeoutMs: EchFetch.secondWayTimeoutMs, headers: headers)))
@@ -96,9 +102,11 @@ struct SubscriptionImporter {
         guard URL(string: url) != nil else { throw FetchError.unknownLink }
         let snapshot = store.loadSnapshot()
         let stored = EchFetch.storedAddresses(lines: snapshot?.lines ?? [], selectedLineId: store.selection.selectedLineId)
-        let tunnelUp = NetworkInterfaces.tunnelIsUp()
-        let report = LineReport.withVpn(store.tunnelState.lineReport ?? "", vpnUp: tunnelUp)   // 3.0.2: with whether the VPN is on at this fetch
+        let tunnelUp = insideTunnel || NetworkInterfaces.tunnelIsUp()
+        let state = store.tunnelState
+        let report = LineReport.withVpn(state.lineReport ?? "", vpnUp: tunnelUp)   // 3.0.2: with whether the VPN is on at this fetch
         var headers: [String: String] = report.isEmpty ? [:] : [Etha.linesHeader: report]
+        if tunnelUp, let mem = LineReport.memory(now: state.footprintMB, peak: state.peakMB, fetches: state.tunnelFetches, skips: state.fetchSkips) { headers[Etha.memHeader] = mem }   // 3.1.0: the tunnel's memory, for the operator
         if let code = deviceCode { headers[Etha.deviceHeader] = code }   // this phone as a code, on every way of the fetch (2.1.2)
         if let want = store.exitWant { headers[Etha.exitSetHeader] = want }   // the Servers box (3.0.0): this phone's choice, until the box confirms it
         headers[Etha.modelHeader] = Self.deviceModel                           // the operator's device card: the phone's model and OS version
@@ -107,7 +115,8 @@ struct SubscriptionImporter {
         let known = EchFetch.parseHops(snapshot?.info.linkHops)
         let ways = Self.ways(url: url, token: EthaLink.token(of: url), stored: stored, hops: known.isEmpty ? Etha.linkHops : known,
                              tunnelUp: tunnelUp, physical: NetworkInterfaces.physical(), headers: headers,
-                             hopHeadStartMs: EchFetch.hopHeadStartMs(rememberedWay: store.fetchWay(on: network)), userAgent: Self.userAgent)
+                             hopHeadStartMs: EchFetch.hopHeadStartMs(rememberedWay: store.fetchWay(on: network)), userAgent: Self.userAgent,
+                             tunnelWay: !insideTunnel)
         if let winner = await Self.race(ways, heldSignedAt: store.lastSignedAt) {
             let (way, result) = winner
             AppLog.info("fetch: \(way.name) answered first via \(result.address) (key: \(result.keySource)), status \(result.status), signed \(result.signed.isEmpty ? "-" : result.signed)\(result.stale() ? " (stale, nothing fresher came)" : ""); network \(network)")
@@ -257,6 +266,9 @@ struct SubscriptionImporter {
     /// This phone as a code for the box (DeviceCode, 2.1.2): set by the app on the main actor, sent on every fetch of our link.
     var deviceCode: String?
 
+    /// The fetch is made by the tunnel's own process (3.1.0): the VPN is on by definition, and there is no way "through the tunnel".
+    var insideTunnel = false
+
     /// The box's own word that the subscription ended (a signed 403, 2.1.2): the stored info says so at once — the expiry set to the
     /// past; a renewal's fetch sets it right (the same link) — so the account card reads «Expired», and the app tells the tunnel.
     private func noteExpired() {
@@ -304,7 +316,7 @@ struct SubscriptionImporter {
             }
         }
         store.lastRefreshAttempt = Date()
-        RefreshScheduler.schedule(after: info.updateIntervalMinutes ?? Etha.defaultUpdateMinutes)
+        Self.afterStore?(info)
         return snapshot
     }
 
@@ -315,15 +327,5 @@ struct SubscriptionImporter {
         let base = EthaLink.migratedUrl(current.url) ?? current.url   // a snapshot from before the address moved
         let link = current.name == Etha.subName ? base : base + "#" + (current.name.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed) ?? current.name)
         return try await fetchAndStore(link: link)
-    }
-
-    func message(for error: Error) -> String {
-        switch error as? FetchError {
-        case .expired: return L("sub.expired")
-        case .devices: return L("devices.title")
-        case .unknownLink: return L("link.notvalid")
-        case .emptyBody, .noLines: return L("sub.empty")
-        default: return L("net.unreachable")
-        }
     }
 }

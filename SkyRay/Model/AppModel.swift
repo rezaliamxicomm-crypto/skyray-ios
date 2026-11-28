@@ -49,6 +49,7 @@ final class AppModel: ObservableObject {
     @Published var showServers = false
     @Published var devicesLimit: DevicesLimit?
     @Published private(set) var updateDue = false
+    @Published private(set) var updateAvailable = false   // 3.1.0: the App Store carries a newer version (X-Etha-App-Latest): the Update button
     struct DevicesLimit: Equatable, Identifiable { let limit: Int; let active: Int; var id: String { "\(limit)/\(active)" } }
     private var exitFails = 0
     private var exitWaitUntil: Date?
@@ -62,7 +63,8 @@ final class AppModel: ObservableObject {
     private var clipboardTried: String?
     private var launched = false
     private var rateOnLatency = false         // the customer just connected by hand: the first time that lands decides the rating ask
-    private var lastSearchFetchAt: Date?
+    private var searchFetch = SearchFetch()            // 3.1.0: when the app fetches again while the tunnel is searching (the same rule as the tunnel's own)
+    private var lastFetchAnswered = true               // the last quiet fetch: the box answered (its lines or its own word) — not: no way reached it
     private var lastFailoverSeen: Date?
     private var lastFailoverFetchAt: Date?
 
@@ -93,6 +95,7 @@ final class AppModel: ObservableObject {
         exitMeasured = store.exitMeasured
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         updateDue = Exits.minVersion(snapshot?.info.appMin).map { Exits.isBelow(version, min: $0) } ?? false
+        updateAvailable = Exits.updateOffered(version: version, latest: snapshot?.info.appLatest, min: snapshot?.info.appMin)
     }
 
     var exitName: String { exits.first { $0.code == exitShown }?.name ?? "" }
@@ -234,8 +237,10 @@ final class AppModel: ObservableObject {
             rateOnLatency = false
             askForRating()
         }
-        if searching, !expired, !wasSearching || (lastSearchFetchAt.map { Date().timeIntervalSince($0) } ?? .infinity) >= searchFetchInterval {   // expired: no refetch of a 403 every few minutes
-            Task { await refetchWhileSearching() }
+        if searching, !expired {   // expired: no refetch of a 403 every few minutes
+            let now = ProcessInfo.processInfo.systemUptime
+            if !wasSearching { searchFetch.began(now: now) }
+            if searchFetch.due(now: now), !refreshing { Task { await refetchWhileSearching() } }
         }
         // Auto left a dead line (2.1): one quiet fetch, so the box hears of it soon and the lines are fresh — at most one in ten minutes
         if let at = reply.failoverAt, at > (lastFailoverSeen ?? .distantPast) {
@@ -247,16 +252,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private var searchFetchInterval: TimeInterval {
-        TimeInterval(AutoPolicy.parse(snapshot?.info.autoPolicy).searchFetchSec)
-    }
-
     /// No line answers: the subscription fetched again (the link's own route works when the tunnel does not); other
-    /// lines reach the running tunnel as a reload.
+    /// lines reach the running tunnel as a reload. Paced by its outcome (3.1.0, SearchFetch): a call no way answered is
+    /// tried again after 5, 10, then every 20 seconds; one the box answered without other lines once more after 20 s.
     private func refetchWhileSearching() async {
         guard !refreshing else { return }
-        lastSearchFetchAt = Date()
+        let policy = AutoPolicy.parse(snapshot?.info.autoPolicy)
+        searchFetch.started(now: ProcessInfo.processInfo.systemUptime, policy: policy)
+        lastFetchAnswered = true
         await refreshQuietly(reason: "searching")
+        searchFetch.done(now: ProcessInfo.processInfo.systemUptime, answered: lastFetchAnswered, policy: policy)
     }
 
     /// A connection the customer made that works (its first measured time landed) counts towards the rating ask
@@ -336,6 +341,7 @@ final class AppModel: ObservableObject {
             return true
         } catch {
             AppLog.warn("quiet refresh (\(reason)) failed: \(error)")
+            if case .network? = error as? SubscriptionImporter.FetchError { lastFetchAnswered = false }   // no way reached the box: the search's next call comes sooner
             await noteFetchFailure(error)
             return false
         }

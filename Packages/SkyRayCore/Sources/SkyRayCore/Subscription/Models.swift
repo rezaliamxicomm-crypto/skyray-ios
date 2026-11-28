@@ -18,6 +18,7 @@ public struct SubscriptionInfo: Codable, Equatable {
     public var exits: String?              // the service's last X-Etha-Exits: the countries on offer (Exits, the Servers box, 3.0.0)
     public var exit: String?               // the service's last X-Etha-Exit: the box's word of this phone's choice ("" = Auto)
     public var appMin: String?             // the service's last X-Etha-App-Min: the lowest app version per platform (the update screen)
+    public var appLatest: String?          // the service's last X-Etha-App-Latest (3.1.0): the newest version each store carries (the Update button)
     public var infoUpdated: Date?
     public init() {}
 }
@@ -84,5 +85,9 @@ public struct TunnelState: Codable, Equatable {
     public var outage: Bool?              // the box says every phone of this network fails on every line (the hint's out=1): "it is not you"
     public var failoverAt: Date?          // Auto last left a dead line then (the app's quiet fetch follows)
     public var expired: Bool?             // the box said the subscription ended (a signed 403 on a fetch, 2.1.2): Auto looks for nothing until a fetch answers again
+    public var searchMark: String?        // 3.1.0: left by a searching engine (SearchFetch.mark: when, and the labels it holds) — the engine that starts on other lines measures the new ones first
+    public var peakMB: Double?            // 3.1.0: the tunnel's largest memory footprint since it started
+    public var tunnelFetches: Int?        // 3.1.0: the fetches the tunnel made by itself since it started…
+    public var fetchSkips: Int?           // …and the ones it did not make because its memory was too near the limit
     public init() {}
 }

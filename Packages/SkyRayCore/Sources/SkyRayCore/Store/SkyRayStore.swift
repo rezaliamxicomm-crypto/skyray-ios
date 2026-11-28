@@ -53,7 +53,7 @@ public final class SkyRayStore {
     public func updateTunnelState(_ change: (inout TunnelState) -> Void) { var s = tunnelState; change(&s); tunnelState = s }
 
     // MARK: small flags
-    private struct Flags: Codable { var deletedLink: String?; var exitWant: String?; var exitMs: [String: Int64]?; var declarationAccepted: Bool?; var lastRefreshAttempt: Date?; var oldAppImportTried: Bool?; var rate: RatePrompt?; var fetchWays: [String: String]?; var linesFingerprint: String?; var linesChanged: Bool?; var exitMoved: Bool?; var lastSignedAt: Int64? }
+    private struct Flags: Codable { var deletedLink: String?; var exitWant: String?; var exitMs: [String: Int64]?; var declarationAccepted: Bool?; var lastRefreshAttempt: Date?; var oldAppImportTried: Bool?; var rate: RatePrompt?; var fetchWays: [String: String]?; var linesFingerprint: String?; var linesChanged: Bool?; var exitMoved: Bool?; var lastSignedAt: Int64?; var deviceCode: String? }
     private var flags: Flags { get { read("flags.json", as: Flags.self) ?? Flags() } set { write(newValue, "flags.json") } }
     public var deletedLink: String? { get { flags.deletedLink } set { var f = flags; f.deletedLink = newValue; flags = f } }
     public var declarationAccepted: Bool { get { flags.declarationAccepted ?? false } set { var f = flags; f.declarationAccepted = newValue; flags = f } }
@@ -73,6 +73,9 @@ public final class SkyRayStore {
     public var exitMoved: Bool { get { flags.exitMoved ?? false } set { var f = flags; f.exitMoved = newValue; flags = f } }
     /// The signed time of the last subscription answer taken (SubscriptionImporter: an older one is never taken again).
     public var lastSignedAt: Int64? { get { flags.lastSignedAt } set { var f = flags; f.lastSignedAt = newValue; flags = f } }
+    /// This phone's code for the box, as the app last made it (3.1.0): the tunnel sends it on the fetches it makes by itself —
+    /// it cannot read the app's Keychain, and a fetch without the code would be answered as a phone the box does not know.
+    public var deviceCode: String? { get { flags.deviceCode } set { var f = flags; f.deviceCode = newValue; flags = f } }
     /// The Servers box (3.0.0): a choice the box has not confirmed yet ("auto" for none), and the countries' last measured latencies.
     public var exitWant: String? { get { flags.exitWant } set { var f = flags; f.exitWant = newValue; flags = f } }
     public var exitMeasured: [String: Int64] { get { flags.exitMs ?? [:] } set { var f = flags; f.exitMs = newValue; flags = f } }

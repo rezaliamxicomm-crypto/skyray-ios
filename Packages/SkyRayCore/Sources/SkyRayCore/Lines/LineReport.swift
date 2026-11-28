@@ -113,6 +113,15 @@ public enum LineReport {
         return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
     }
 
+    /// The tunnel's memory for the operator (3.1.0, the header X-Etha-Mem): `now=23.4;peak=31.0;tf=2;sk=0` — its footprint
+    /// in MiB now and at its highest since it started, the fetches it made by itself, the ones it skipped because the
+    /// footprint was too near the system's limit for an extension. nil when the tunnel has measured nothing yet.
+    public static func memory(now: Double?, peak: Double?, fetches: Int?, skips: Int?) -> String? {
+        guard let now = now, now > 0 else { return nil }
+        let top = max(peak ?? now, now)
+        return String(format: "now=%.1f;peak=%.1f;tf=%ld;sk=%ld", locale: Locale(identifier: "en_US_POSIX"), now, top, max(0, fetches ?? 0), max(0, skips ?? 0))
+    }
+
     private static func stableExtra(_ encoded: String) -> String {
         guard let json = encoded.removingPercentEncoding, let data = json.data(using: .utf8),
               var object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return encoded }
