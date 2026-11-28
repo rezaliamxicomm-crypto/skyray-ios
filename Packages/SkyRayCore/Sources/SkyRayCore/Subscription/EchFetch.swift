@@ -15,6 +15,7 @@ public struct EchFetchRequest: Codable, Equatable {
     public var plain: Bool                  // no ECH: a plain TLS fetch to `addresses`, the url's host as the certificate's name (the link hop inside Iran)
     public var headers: [String: String]    // extra request headers, every way (X-Etha-Lines: what Auto measured)
     public var signKeys: [String]           // the box's public keys (Etha.signKeys): the core checks the answer's signature against them (2.1)
+    public var maxBody: Int64 = 0           // the largest body the core takes, in bytes; 0: its default, 4 MiB. The tunnel's own fetch names a small one (3.1.0): its process has about 50 MiB
 
     public init(url: String, addresses: [String], pinnedAddresses: [String], resolvers: [String], lookupName: String,
                 pinnedKey: String, userAgent: String, timeoutMs: Int64, interface: String, plain: Bool = false, headers: [String: String] = [:],

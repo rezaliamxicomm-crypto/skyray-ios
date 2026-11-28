@@ -3,7 +3,9 @@ import SkyRayCore
 
 /// "Update the app" (3.1.0, the operator's design): a small frosted capsule with a blue arrow badge in the navigation bar's
 /// leading corner — the app's name stays in the middle — shown while the App Store carries a newer version (the box's word in
-/// its last answer, X-Etha-App-Latest, or the lowest version the service still takes). One tap: the App Store.
+/// its last answer, X-Etha-App-Latest, or the lowest version the service still takes). One tap: the App Store. Its text is the
+/// short form (`update.app.short`: in Russian one word, or the capsule would push the app's name aside); a screen reader says
+/// the whole phrase.
 struct UpdatePill: View {
     var body: some View {
         Button {
@@ -18,7 +20,7 @@ struct UpdatePill: View {
                         .frame(width: 12, height: 12)
                 }
                 .frame(width: 20, height: 20)
-                Text(L("update.app"))
+                Text(L("update.app.short"))
                     .font(AppFont.link)
                     .foregroundColor(.white)
                     .lineLimit(1)

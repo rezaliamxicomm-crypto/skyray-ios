@@ -38,6 +38,8 @@ public final class SkyRayStore {
 
     // MARK: the subscription
     public func loadSnapshot() -> SubscriptionSnapshot? { read("snapshot.json", as: SubscriptionSnapshot.self) }
+    /// The stored subscription's file: the tunnel looks at when it last changed (3.1.0), not at a flag another process may have lost.
+    public var snapshotURL: URL { url("snapshot.json") }
     public func saveSnapshot(_ s: SubscriptionSnapshot) { write(s, "snapshot.json") }
 
     public var selection: Selection {

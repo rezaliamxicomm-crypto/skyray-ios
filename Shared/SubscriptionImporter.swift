@@ -43,6 +43,11 @@ struct SubscriptionImporter {
     /// leaves it empty.
     static var afterStore: ((SubscriptionInfo) -> Void)?
 
+    /// The report a fetch carried has reached the box (3.1.0): inside the tunnel the provider clears it on its own queue — the
+    /// engine writes the same file from there, and two threads rewriting it would lose one of the two; the app leaves this
+    /// empty and clears it here.
+    static var reportSpent: ((String) -> Void)?
+
     /// The OS version for X-Etha-OS, read without UIKit (the background fetch runs off the main thread).
     static var osVersion: String {
         let v = ProcessInfo.processInfo.operatingSystemVersion
@@ -75,23 +80,27 @@ struct SubscriptionImporter {
     /// The ways of a fetch, in the order they start. tunnelUp: the ECH way through the tunnel exists only then.
     /// tunnelWay: false inside the tunnel's own process (3.1.0) — its sockets leave by the phone's own network whatever they
     /// ask, so there is no second way to try (and the tunnel it would go through is the one that does not carry).
+    /// physical: the interface the app's ways are bound to while the tunnel is up; nil inside the tunnel's own process, whose
+    /// sockets leave by the phone's own network without being told (a binding there adds only the chance of naming the wrong
+    /// interface). maxBody: the largest answer taken (the tunnel names one: Etha.tunnelMaxBody; 0: the core's own).
     static func ways(url: String, token: String?, stored: [String], hops: [LinkHop], tunnelUp: Bool, physical: String?,
-                     headers: [String: String], hopHeadStartMs: Int64, userAgent: String, tunnelWay: Bool = true) -> [Way] {
+                     headers: [String: String], hopHeadStartMs: Int64, userAgent: String, tunnelWay: Bool = true, maxBody: Int64 = 0) -> [Way] {
         var out: [Way] = []
+        func bounded(_ r: EchFetchRequest) -> EchFetchRequest { var r = r; r.maxBody = maxBody; return r }
         // While our tunnel is up the app's own traffic runs through it: this way is bound to the phone's own interface.
         out.append(Way(name: "ECH on the phone's network", kind: "ech", startAfterMs: 0,
-                       request: EchFetch.request(url: url, stored: stored, userAgent: userAgent, interface: tunnelUp ? (physical ?? "") : "",
-                                                 timeoutMs: EchFetch.timeoutMs, headers: headers)))
+                       request: bounded(EchFetch.request(url: url, stored: stored, userAgent: userAgent, interface: tunnelUp ? (physical ?? "") : "",
+                                                         timeoutMs: EchFetch.timeoutMs, headers: headers))))
         if tunnelUp, tunnelWay {
             out.append(Way(name: "ECH through the tunnel", kind: "tunnel", startAfterMs: 0,
-                           request: EchFetch.request(url: url, stored: stored, userAgent: userAgent, interface: "",
-                                                     timeoutMs: EchFetch.secondWayTimeoutMs, headers: headers)))
+                           request: bounded(EchFetch.request(url: url, stored: stored, userAgent: userAgent, interface: "",
+                                                             timeoutMs: EchFetch.secondWayTimeoutMs, headers: headers))))
         }
         if let token = token {
             for hop in hops {
                 out.append(Way(name: "the hop \(hop.host)", kind: "hop", startAfterMs: hopHeadStartMs,
-                               request: EchFetch.hopRequest(token: token, hop: hop, userAgent: userAgent,
-                                                            interface: tunnelUp ? (physical ?? "") : "", headers: headers)))
+                               request: bounded(EchFetch.hopRequest(token: token, hop: hop, userAgent: userAgent,
+                                                                    interface: tunnelUp ? (physical ?? "") : "", headers: headers))))
             }
         }
         return out
@@ -104,7 +113,8 @@ struct SubscriptionImporter {
         let stored = EchFetch.storedAddresses(lines: snapshot?.lines ?? [], selectedLineId: store.selection.selectedLineId)
         let tunnelUp = insideTunnel || NetworkInterfaces.tunnelIsUp()
         let state = store.tunnelState
-        let report = LineReport.withVpn(state.lineReport ?? "", vpnUp: tunnelUp)   // 3.0.2: with whether the VPN is on at this fetch
+        let storedReport = state.lineReport ?? ""                                    // as the engine left it: what "spent" is compared with
+        let report = LineReport.withVpn(storedReport, vpnUp: tunnelUp)              // 3.0.2: with whether the VPN is on at this fetch
         var headers: [String: String] = report.isEmpty ? [:] : [Etha.linesHeader: report]
         if tunnelUp, let mem = LineReport.memory(now: state.footprintMB, peak: state.peakMB, fetches: state.tunnelFetches, skips: state.fetchSkips) { headers[Etha.memHeader] = mem }   // 3.1.0: the tunnel's memory, for the operator
         if let code = deviceCode { headers[Etha.deviceHeader] = code }   // this phone as a code, on every way of the fetch (2.1.2)
@@ -113,27 +123,32 @@ struct SubscriptionImporter {
         headers[Etha.osHeader] = "iOS " + Self.osVersion
         let network = Self.networkSignature()
         let known = EchFetch.parseHops(snapshot?.info.linkHops)
+        let physical = insideTunnel ? nil : NetworkInterfaces.physical()
+        let maxBody: Int64 = insideTunnel ? Etha.tunnelMaxBody : 0
         let ways = Self.ways(url: url, token: EthaLink.token(of: url), stored: stored, hops: known.isEmpty ? Etha.linkHops : known,
-                             tunnelUp: tunnelUp, physical: NetworkInterfaces.physical(), headers: headers,
+                             tunnelUp: tunnelUp, physical: physical, headers: headers,
                              hopHeadStartMs: EchFetch.hopHeadStartMs(rememberedWay: store.fetchWay(on: network)), userAgent: Self.userAgent,
-                             tunnelWay: !insideTunnel)
+                             tunnelWay: !insideTunnel, maxBody: maxBody)
         if let winner = await Self.race(ways, heldSignedAt: store.lastSignedAt) {
             let (way, result) = winner
             AppLog.info("fetch: \(way.name) answered first via \(result.address) (key: \(result.keySource)), status \(result.status), signed \(result.signed.isEmpty ? "-" : result.signed)\(result.stale() ? " (stale, nothing fresher came)" : ""); network \(network)")
             store.rememberFetchWay(way.kind, on: network)
             if result.signedAt > 0 { store.lastSignedAt = max(store.lastSignedAt ?? 0, result.heldSignedAt()) }
-            // the report is spent only when the box could file it under this phone's network: a fetch that won through the
-            // tunnel reaches the box from its own address and is filed as "through the tunnel" (the box ignores it for the ranking)
-            if !report.isEmpty, way.kind != "tunnel" { store.updateTunnelState { if $0.lineReport == report { $0.lineReport = nil } } }
+            // the report is spent only when the box took it — its own signed word came back — and could file it under this phone's
+            // network: a fetch that won through the tunnel reaches the box from its own address and is filed as "through the tunnel"
+            // (the box ignores it for the ranking). Until 3.0.2 the comparison was made with the text as sent (`;on=1` and all),
+            // which the stored report never equals: no report was ever spent, and the same one rode every fetch.
+            if result.signedWord, way.kind != "tunnel" { spend(storedReport) }
             return try Self.read(status: result.status, headers: result.headers, body: Data(result.body.utf8))
         }
         // Nobody answered on any of those ways: the last resort, the link fetched by name without ECH as every version
         // before 1.3.6 did — through the core like every other way (2.1), so the certificate and the box's signature are
         // checked the same; an answer signed before the one held is refused here too.
         AppLog.warn("fetch: ECH and the hop got no answer, fetching by name without ECH (the last resort)")
-        let plainRequest = EchFetchRequest(url: url, addresses: [], pinnedAddresses: [], resolvers: [], lookupName: "", pinnedKey: "",
+        var plainRequest = EchFetchRequest(url: url, addresses: [], pinnedAddresses: [], resolvers: [], lookupName: "", pinnedKey: "",
                                            userAgent: Self.userAgent, timeoutMs: EchFetch.timeoutMs,
-                                           interface: tunnelUp ? (NetworkInterfaces.physical() ?? "") : "", plain: true, headers: headers)
+                                           interface: tunnelUp ? (physical ?? "") : "", plain: true, headers: headers)
+        plainRequest.maxBody = maxBody
         guard let plain = await Self.run(plainRequest), plain.plainAnswered else {
             AppLog.warn("fetch: by name without ECH: nothing")
             throw FetchError.network
@@ -148,8 +163,16 @@ struct SubscriptionImporter {
         }
         AppLog.info("fetch: by name without ECH via \(plain.address), status \(plain.status), signed \(plain.signed.isEmpty ? "-" : plain.signed)")
         if plain.signedAt > 0 { store.lastSignedAt = max(store.lastSignedAt ?? 0, plain.heldSignedAt()) }
-        if !report.isEmpty { store.updateTunnelState { if $0.lineReport == report { $0.lineReport = nil } } }
+        if plain.signedWord { spend(storedReport) }
         return try Self.read(status: plain.status, headers: plain.headers, body: Data(plain.body.utf8))
+    }
+
+    /// The report this fetch carried has reached the box: it is not sent again (the engine then drops the pulls it carried).
+    private func spend(_ storedReport: String) {
+        guard !storedReport.isEmpty else { return }
+        if let hook = Self.reportSpent { hook(storedReport); return }
+        guard store.tunnelState.lineReport == storedReport else { return }   // the engine has written a newer one meanwhile: nothing to clear, nothing to write
+        store.updateTunnelState { if $0.lineReport == storedReport { $0.lineReport = nil } }
     }
 
     /// The server's answer as the app reads it: the subscription, or what is wrong with the link.
@@ -170,53 +193,33 @@ struct SubscriptionImporter {
     }
 
 
-    /// Every way started at its time; the first whose server answered wins, the others run out on their own (the
-    /// core's call cannot be cut short) and their answers are dropped. nil when nobody answered.
-    /// The first way whose answer is the box's own word — a signed 200 or 403 — wins and cancels the rest. Any other status
-    /// (a 404, a 5xx: nothing signed) is kept aside and used only when no way brings a signed answer, so a hop answering
-    /// 404 fast cannot end the race. The replay rules (2.1): an answer signed before the one this phone already holds is
-    /// never taken; one older than Etha.signedMaxAge is never taken; one older than Etha.signedStaleAfter is kept aside
-    /// and the freshest of those taken only when nothing fresher comes.
+    /// Every way started at its time. The first way whose answer is the box's own word — a signed 200 or 403 — and fresh wins,
+    /// and the caller has it at once: the other ways run out on their own (the core's call cannot be cut short) and their
+    /// answers are dropped. Until 3.0.2 this waited for every way to end — on a network where ECH gets no answer and the hop
+    /// answers in two seconds the lines were stored twelve to twenty seconds late. What wins, what is kept aside and what is
+    /// never taken: FetchRace (pure, tested). nil when nobody answered.
     static func race(_ ways: [Way], heldSignedAt: Int64?, now: Int64 = Int64(Date().timeIntervalSince1970)) async -> (Way, EchFetchResult)? {
-        await withTaskGroup(of: (Way, EchFetchResult?).self) { group in
+        if ways.isEmpty { return nil }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<(Way, EchFetchResult)?, Never>) in
+            let judge = FetchRace<Way>(ways: ways.count, heldSignedAt: heldSignedAt, now: now) { decision in
+                continuation.resume(returning: decision.map { ($0.way, $0.result) })
+            }
             for way in ways {
-                group.addTask {
+                Task.detached(priority: .userInitiated) {
                     if way.startAfterMs > 0 { try? await Task.sleep(nanoseconds: UInt64(way.startAfterMs) * 1_000_000) }
-                    if Task.isCancelled { return (way, nil) }
-                    return (way, await run(way.request))
+                    if judge.decided { judge.take(way, nil, answered: false); return }   // decided meanwhile: this way need not start
+                    let result = await run(way.request)
+                    let answered = result.map { way.answered($0) } ?? false
+                    switch judge.take(way, result, answered: answered) {
+                    case .nothing: AppLog.warn("fetch: \(way.name) gave nothing: \(result?.failure ?? "no result from the core")")
+                    case .other: AppLog.warn("fetch: \(way.name) answered \(result?.status ?? 0) without the box's word: kept aside")
+                    case .older: AppLog.warn("fetch: \(way.name) answered with a subscription signed before the one held: not taken")
+                    case .tooOld: AppLog.warn("fetch: \(way.name) answered with a subscription signed too long ago: refused")
+                    case .stale: AppLog.warn("fetch: \(way.name) answered with a subscription signed more than an hour ago: kept aside")
+                    case .winner, .late: break
+                    }
                 }
             }
-            var winner: (Way, EchFetchResult)?
-            var staleWinner: (Way, EchFetchResult)?
-            var otherStatus: (Way, EchFetchResult)?
-            for await (way, result) in group {
-                guard let r = result, way.answered(r) else {
-                    AppLog.warn("fetch: \(way.name) gave nothing: \(result?.failure ?? "no result from the core")")
-                    continue
-                }
-                if !r.signedWord {
-                    if otherStatus == nil { otherStatus = (way, r) }
-                    AppLog.warn("fetch: \(way.name) answered \(r.status) without the box's word: kept aside")
-                    continue
-                }
-                if let held = heldSignedAt, r.signedAt > 0, r.signedAt < held {
-                    AppLog.warn("fetch: \(way.name) answered with a subscription signed before the one held (\(r.signedAt) < \(held)): not taken")
-                    continue
-                }
-                if r.tooOld(now: now) {
-                    AppLog.warn("fetch: \(way.name) answered with a subscription signed \(now - r.signedAt) s ago: refused")
-                    continue
-                }
-                if r.stale(now: now) {
-                    if staleWinner == nil || r.signedAt > staleWinner!.1.signedAt { staleWinner = (way, r) }
-                    AppLog.warn("fetch: \(way.name) answered with a subscription signed \(now - r.signedAt) s ago: kept aside")
-                    continue
-                }
-                winner = (way, r)
-                group.cancelAll()
-                break
-            }
-            return winner ?? staleWinner ?? otherStatus
         }
     }
 
@@ -292,8 +295,10 @@ struct SubscriptionImporter {
             throw FetchError.expired
         }
         let (info, links) = fetched
+        try Task.checkCancellation()                             // the tunnel was stopped meanwhile (or the account deleted): nothing is stored
         let lines = await buildLines(links)
         guard !lines.isEmpty else { throw FetchError.noLines }
+        try Task.checkCancellation()
         let name = EthaLink.name(of: link)
         let snapshot = SubscriptionSnapshot(url: EthaLink.canonical(link), name: name, fetchedAt: Date(), info: info, lines: lines)
         store.saveSnapshot(snapshot)

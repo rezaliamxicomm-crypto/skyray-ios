@@ -20,7 +20,7 @@ struct MainView: View {
     var body: some View {
         NavigationView {
             HomeView()
-                .navigationTitle("SkyRay")
+                .navigationTitle(model.updateAvailable && UIScreen.main.bounds.width < 375 ? "" : "SkyRay")   // a 320-point screen has no room for the capsule and the name: the name gives way
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {

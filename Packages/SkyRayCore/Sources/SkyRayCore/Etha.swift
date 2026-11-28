@@ -50,6 +50,9 @@ public enum Etha {
     public static let signKeys = ["x1P7PGU48fnmDii+oUqRq2BNEc/JKhldw2oDKIYC9RY=", "nEb0S15kOFA081vRo8SwKijoFZopS5Ot4zrHRoxqT6I="]
     /// An answer signed longer ago than this is taken only when no fresher one arrives in the race (a hop replaying an old
     /// answer); one older than the last accepted is never taken.
+    /// The largest answer the tunnel's own fetch takes (3.1.0; echfetch's maxBody): the extension has about 50 MiB for everything, and
+    /// the largest subscription ever handed out was 130 KB. The app's fetch names none (the core's 4 MiB).
+    public static let tunnelMaxBody: Int64 = 512 * 1024
     public static let signedStaleAfter: Int64 = 3600
     /// An answer signed longer ago than this is refused outright, whatever else answered (a hop replaying a captured answer).
     public static let signedMaxAge: Int64 = 172_800

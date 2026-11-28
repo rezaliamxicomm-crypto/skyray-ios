@@ -15,12 +15,69 @@ final class SearchFetchTests: XCTestCase {
         XCTAssertEqual(f.failures, 4)
     }
 
-    func testAnAnsweredCallThatBroughtNothingIsRepeatedOnceAfter20SecondsThenEverySearchFetchSec() {
+    func testAnAnsweredCallIsFollowedAfter20SecondsTwiceThenEverySearchFetchSec() {
         var f = SearchFetch(); f.began(now: 0); f.started(now: 0, policy: box)
-        f.done(now: 1, answered: true, policy: box); XCTAssertFalse(f.due(now: 20.9)); XCTAssertTrue(f.due(now: 21))     // the box gives a phone still searching more lines then
-        f.started(now: 21, policy: box); f.done(now: 22, answered: true, policy: box); XCTAssertFalse(f.due(now: 81.9)); XCTAssertTrue(f.due(now: 82))
-        f.started(now: 82, policy: box); f.done(now: 83, answered: false, policy: box); XCTAssertTrue(f.due(now: 88)); XCTAssertEqual(f.failures, 1)   // an answer had ended the count
-        f.started(now: 88, policy: box); f.done(now: 89, answered: true, policy: box); XCTAssertEqual(f.failures, 0); XCTAssertEqual(f.answers, 3)
+        f.done(now: 1, answered: true, policy: box); XCTAssertFalse(f.due(now: 20.9)); XCTAssertTrue(f.due(now: 21))     // the engine's confirmed call comes in between by itself
+        f.started(now: 3, policy: box); f.done(now: 4, answered: true, policy: box); XCTAssertFalse(f.due(now: 23.9)); XCTAssertTrue(f.due(now: 24))   // …and the box gives a phone still searching more lines twenty seconds on
+        f.started(now: 24, policy: box); f.done(now: 25, answered: true, policy: box); XCTAssertFalse(f.due(now: 84.9)); XCTAssertTrue(f.due(now: 85))
+        f.started(now: 85, policy: box); f.done(now: 86, answered: false, policy: box); XCTAssertTrue(f.due(now: 91)); XCTAssertEqual(f.failures, 1)   // an answer had ended the count
+        f.started(now: 91, policy: box); f.done(now: 92, answered: true, policy: box); XCTAssertEqual(f.failures, 0); XCTAssertEqual(f.answers, 4)
+    }
+
+    func testACallOfAnEarlierSearchSaysNothingOfThisOne() {
+        var f = SearchFetch(); f.began(now: 0)
+        let first = f.started(now: 0, policy: box)          // a call goes out…
+        f.began(now: 8)                                     // …the search ends and another begins while it is out
+        XCTAssertTrue(f.due(now: 8))
+        f.done(now: 9, answered: false, policy: box, of: first)   // the old call ends: it changes nothing
+        XCTAssertTrue(f.due(now: 9)); XCTAssertEqual(f.failures, 0); XCTAssertEqual(f.answers, 0)
+        let second = f.started(now: 9, policy: box); f.done(now: 10, answered: true, policy: box, of: second)
+        XCTAssertEqual(f.answers, 1); XCTAssertFalse(f.due(now: 29.9)); XCTAssertTrue(f.due(now: 30))
+    }
+
+    func testASearchThatBeginsRightAfterTheLastOneEndedIsTheSameSearch() {
+        // the audit's chain: a call brings other lines, the tunnel reloads on them, they do not answer either, Searching begins again —
+        // and the call that used to go out "at once" every time now keeps the pace of the search it belongs to
+        var f = SearchFetch(); f.began(now: 0)
+        let e = f.started(now: 0, policy: box); f.done(now: 2, answered: true, policy: box, of: e)      // the first call: answered, it brought other lines
+        f.ended(now: 2.5)                                                                              // the engine is stopped for the reload
+        f.began(now: 9)                                                                                // the new engine: its lines do not answer, Searching again
+        XCTAssertEqual(f.episode, e); XCTAssertEqual(f.answers, 1)
+        XCTAssertFalse(f.due(now: 9)); XCTAssertFalse(f.due(now: 21.9)); XCTAssertTrue(f.due(now: 22))   // not at once: twenty seconds after the answered call
+        f.started(now: 22, policy: box); f.done(now: 23, answered: true, policy: box); f.ended(now: 23.5); f.began(now: 30)
+        XCTAssertFalse(f.due(now: 42.9)); XCTAssertTrue(f.due(now: 43))
+        f.started(now: 43, policy: box); f.done(now: 44, answered: true, policy: box); f.ended(now: 44.5); f.began(now: 51)
+        XCTAssertFalse(f.due(now: 103.9)); XCTAssertTrue(f.due(now: 104))                              // from the third answered call on: every searchFetchSec, however often the tunnel reloads
+        f.noteConfirmed(); f.ended(now: 104.5); f.began(now: 110)
+        XCTAssertTrue(f.confirmed)                                                                     // "every line failed" is told once a search, not once an engine
+    }
+
+    func testASearchLongAfterTheLastOneIsANewSearch() {
+        var f = SearchFetch(); f.began(now: 0)
+        let e = f.started(now: 0, policy: box); f.done(now: 1, answered: true, policy: box, of: e); f.noteConfirmed()
+        f.ended(now: 5)                                                                                // a line answered: the search is over
+        f.began(now: 5 + SearchFetch.resumeWithin + 1)                                                 // …and two minutes later another begins
+        XCTAssertEqual(f.episode, e + 1); XCTAssertEqual(f.answers, 0); XCTAssertFalse(f.confirmed)
+        XCTAssertTrue(f.due(now: 5 + SearchFetch.resumeWithin + 1))                                    // its first call at once
+        f.ended(now: 200); f.ended(now: 260)                                                           // ended twice (the search, then the engine): the first time counts
+        f.began(now: 200 + SearchFetch.resumeWithin)                                                   // exactly at the edge: still the same search
+        XCTAssertEqual(f.episode, e + 1)
+    }
+
+    func testACallThatWasNotMadeIsAskedAgainSoonAndCountsAsNothing() {
+        var f = SearchFetch(); f.began(now: 0); f.started(now: 0, policy: box)
+        f.skipped(now: 0.1, policy: box)
+        XCTAssertEqual(f.answers, 0); XCTAssertEqual(f.failures, 0)
+        XCTAssertFalse(f.due(now: 20)); XCTAssertTrue(f.due(now: 20.1))
+    }
+
+    func testAfterTenMinutesACallWaitsForThePhoneToBeInUse() {
+        var f = SearchFetch(); f.began(now: 0)
+        XCTAssertTrue(f.allowed(now: 599, warm: false, watched: false, lastStart: 590))      // the first ten minutes: freely
+        XCTAssertFalse(f.allowed(now: 700, warm: false, watched: false, lastStart: 650))     // later, nobody using the phone: not every minute
+        XCTAssertTrue(f.allowed(now: 700, warm: true, watched: false, lastStart: 650))       // traffic is trying
+        XCTAssertTrue(f.allowed(now: 700, warm: false, watched: true, lastStart: 650))       // the app is on screen
+        XCTAssertTrue(f.allowed(now: 1250, warm: false, watched: false, lastStart: 650))     // …but once in ten minutes all the same
     }
 
     func testTenMinutesIntoASearchAnUnansweredCallWaitsTheSearchFetchSecAsBefore() {

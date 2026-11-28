@@ -239,8 +239,10 @@ final class AppModel: ObservableObject {
         }
         if searching, !expired {   // expired: no refetch of a 403 every few minutes
             let now = ProcessInfo.processInfo.systemUptime
-            if !wasSearching { searchFetch.began(now: now) }
+            if !wasSearching { searchFetch.began(now: now) }   // a search that begins right after the last one ended goes on with its pace (SearchFetch)
             if searchFetch.due(now: now), !refreshing { Task { await refetchWhileSearching() } }
+        } else if wasSearching {
+            searchFetch.ended(now: ProcessInfo.processInfo.systemUptime)
         }
         // Auto left a dead line (2.1): one quiet fetch, so the box hears of it soon and the lines are fresh — at most one in ten minutes
         if let at = reply.failoverAt, at > (lastFailoverSeen ?? .distantPast) {

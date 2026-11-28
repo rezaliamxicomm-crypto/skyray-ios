@@ -77,7 +77,7 @@ struct HeroView: View {
                 Button { Task { await model.refreshNow() } } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
-                        Text(L("refresh"))
+                        Text(L("refresh")).lineLimit(1).minimumScaleFactor(0.75)   // «Получить заново» in half the card's width: smaller before it is cut
                     }
                 }
                 .buttonStyle(EthaOutlinedButtonStyle())
