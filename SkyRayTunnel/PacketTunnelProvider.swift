@@ -95,7 +95,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.runningFingerprint = LineReport.fingerprint(self.lines)
             AppLog.shared = self.log                 // the shared fetch (3.1.0) writes its lines into the tunnel's log here
             self.fetching = false; self.tunnelFetches = 0; self.fetchSkips = 0; self.peakMB = 0
-            self.pacing.search = SearchFetch(); self.pacing.lastSearchFetchAt = -1_000_000; self.pacing.lastFailoverFetchAt = -1_000_000
+            self.pacing.search = SearchFetch(); self.pacing.lastSearchFetchAt = -1_000_000; self.pacing.lastFailoverFetchAt = -1_000_000; self.pacing.pullTimes = []
             self.asleep = false; self.refusals = 0; self.fetchOff = nil; self.noFetchSaid = [:]
             self.snapshotLookedAt = self.snapshotModified(); self.storedDiffersSince = nil
             // a report the tunnel's own fetch carried is cleared here, on this queue: the engine writes the same file from it

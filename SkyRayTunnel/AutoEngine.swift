@@ -171,6 +171,7 @@ final class AutoEngine {
     private static let backups = 3                        // the failover probes the line in use with this many other lines (3.1.0)
     private static let sweepTimeoutMs = 3_000             // every line at once: a line that says nothing in this long is no way out now
     private static let maxAtOnce = 12                     // …and never more lines than this in one measurement (the extension's memory)
+    private static let fallbackStepEvery = 4              // a search on the box's target asks the fallback at every such step
     private static let searchFirstStep: Double = 3        // a search that began with every line measured takes its first step this much later
     private static let markEvery: Double = 20             // the search's mark is written again this often
     private static let pullIdleMinMs = 4_000              // a pull's bytes may pause this long whatever stallSec says (the box may send 3: the alarm, not the proof)
@@ -345,7 +346,17 @@ final class AutoEngine {
         }
         guard !measuring else { return }
         if !startNew.isEmpty, now - startedAt >= AutoEngine.startDelay { measureNew(); return }
-        if confirmDue { confirmDue = false; if searching, !pacing.search.confirmed { confirm(); return } }
+        if confirmDue {
+            confirmDue = false
+            if searching {
+                // the link has just answered. Not told yet: the lines once more, then the box is told. Told already: the steps go on
+                // looking — unless they are held (past ten minutes with the phone put away): then this call's answer is the moment to
+                // look, so that a phone nobody touches finds its lines again by itself and not only when it is picked up
+                let inUse = now - lastTrafficAt < Double(policy.warmSec) || watched
+                let held = !inUse && (schedule.searchingSince.map { now - $0 > AutoSchedule.searchGateAfter } ?? false)
+                if !pacing.search.confirmed || held { confirm(); return }
+            }
+        }
         if !searching, now >= stallQuietUntil, policy.stalled(samples, now: Date()) {
             stallQuietUntil = now + AutoEngine.stallProbeGap
             log.warn("auto: bytes out and none back for \(policy.stallSec) s on \(name(current))")
@@ -627,6 +638,7 @@ final class AutoEngine {
         report(trigger: "failover", switched: true)
         store.updateTunnelState { $0.failoverAt = Date() }
         store.saveLineHealth(health, on: network)
+        if searching { updateSearching() }                      // a failover started inside a search took a line that answers: the search is over
         askFailoverFetch()
     }
 
@@ -745,30 +757,55 @@ final class AutoEngine {
     private func confirm() {
         guard let cur = line(current), !measuring, !stopped, searching else { return }
         let all = everyLine(first: [cur])
+        let told = pacing.search.confirmed
         measuring = true
         // the window of the sweep, not of the failover: a signal that has just come back — the link has answered — may need more than
         // a second and a half for a line's first request, and "every line failed" must not rest on the shortest window in the engine
         let window = min(policy.probeTimeoutSec * 1000, AutoEngine.sweepTimeoutMs)
-        measureOnce(all, concurrency: all.count, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: window) { [weak self] out in
-            guard let self = self else { return }
+        // beside it, as in the sweep, a few lines against the fallback target: no answer from the box's target and one from the
+        // fallback means the target is down, not the lines — and the box is not to be told that every line failed for that
+        let onFallback = schedule.fallback
+        let control = Array(all.prefix(AutoEngine.backups + 1))
+        var out: [String: Int64]? = nil
+        var fb: [String: Int64]? = onFallback ? [:] : nil      // both completions come back on the provider's queue: no race on these two
+        let finish: () -> Void = { [weak self] in
+            guard let self = self, let out = out, let fb = fb else { return }
             self.measuring = false
             self.onMeasured?()
-            guard !self.stopped, !self.paused, self.searching else { return }   // paused: the phone went to sleep under the measurement — it says nothing
-            if let best = all.filter({ self.answers(out, $0.id) }).min(by: { (out[$0.id] ?? Int64.max) < (out[$1.id] ?? Int64.max) }) {
-                self.record(out, which: all, condemn: false)
-                if best.id != self.current, self.switchTo(id: best.id, reason: "a line answers again") {
-                    self.decision.moved(now: AutoEngine.mono())
-                    self.movedWhileSearching = true
-                }
-                self.updateSearching()                           // the search is over: forgiven, reported
-                return
-            }
-            self.pacing.search.noteConfirmed()                    // spent by a report that is made — not by a confirmation that found a line (which may yet carry nothing)
-            self.record(out, which: all, condemn: false, note: true)   // nothing held against a line; every one of them goes into this report
-            self.report(trigger: "search", switched: false)
-            self.log.warn("auto: the link answers and none of \(all.count) lines does: the box is told that every line failed")
-            self.askFetch("search", now: AutoEngine.mono())
+            self.confirmed(all: all, control: control, out: out, fb: fb, told: told)
         }
+        measureOnce(all, concurrency: all.count, url: onFallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: window) { r in out = r; finish() }
+        if !onFallback {
+            measureOnce(control, concurrency: control.count, url: Etha.probeFallbackURL, timeoutMs: window, keepColds: false) { r in fb = r; finish() }
+        }
+    }
+
+    /// The confirmation's measurement has come back. `told`: the box has been told in this search already — then this was only a
+    /// look for lines that came back (a phone put away, past the steps' ten minutes).
+    private func confirmed(all: [Line], control: [Line], out: [String: Int64], fb: [String: Int64], told: Bool) {
+        guard !stopped, !paused, searching else { return }       // paused: the phone went to sleep under the measurement — it says nothing
+        var seen = out
+        var among = all
+        if !out.values.contains(where: { $0 > 0 }), fb.values.contains(where: { $0 > 0 }) {
+            schedule.fallback = true
+            log.warn("auto: the probe target gave no answer on any line but the fallback answers: measuring against the fallback until the target answers again")
+            seen = fb; among = control
+        }
+        if let best = among.filter({ answers(seen, $0.id) }).min(by: { (seen[$0.id] ?? Int64.max) < (seen[$1.id] ?? Int64.max) }) {
+            record(seen, which: among, condemn: false)
+            if best.id != current, switchTo(id: best.id, reason: "a line answers again") {
+                decision.moved(now: AutoEngine.mono())
+                movedWhileSearching = true
+            }
+            updateSearching()                                    // the search is over: forgiven, reported
+            return
+        }
+        if told { return }
+        pacing.search.noteConfirmed()                            // spent by a report that is made — not by a confirmation that found a line (which may yet carry nothing)
+        record(out, which: all, condemn: false, note: true)      // nothing held against a line; every one of them goes into this report
+        report(trigger: "search", switched: false)
+        log.warn("auto: the link answers and none of \(all.count) lines does: the box is told that every line failed")
+        askFetch("search", now: AutoEngine.mono())
     }
 
     /// The tunnel reloaded on lines a search's fetch brought (3.1.0): they are measured before anything else, at once, and the
@@ -864,7 +901,10 @@ final class AutoEngine {
         guard !which.isEmpty else { return }
         searchSteps += 1
         let scout = schedule.fallback && searchSteps % 10 == 0
-        let url = schedule.fallback && !scout ? Etha.probeFallbackURL : Etha.probeURL
+        // on the box's target, every fourth step asks the fallback instead (3.1.0): a search that holds must find out by itself that
+        // it is the target that is down, not the lines — until the hold a search ended at its first step and the next failover asked
+        let other = !schedule.fallback && searchSteps % AutoEngine.fallbackStepEvery == 0
+        let url = (schedule.fallback && !scout) || other ? Etha.probeFallbackURL : Etha.probeURL
         measuring = true
         measureOnce(which, concurrency: which.count, url: url, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] out in
             guard let self = self else { return }
@@ -872,6 +912,10 @@ final class AutoEngine {
                 let back = out.values.contains { $0 > 0 }
                 self.schedule.fallback = AutoSchedule.nextFallback(current: true, targetAnswered: back, fallbackAnswered: false)
                 if back { self.log.info("auto: the probe target answers again; measuring against it") }
+            }
+            if other, which.contains(where: { self.answers(out, $0.id) }) {
+                self.schedule.fallback = true
+                self.log.warn("auto: no line answered the probe target and the fallback answers: measuring against the fallback until the target answers again")
             }
             self.record(out, which: which, condemn: false)      // while searching no failure is held against a line
             self.schedule.searchStep(now: AutoEngine.mono(), count: which.count, policy: self.policy, slow: self.hint?.outage ?? false)
@@ -1092,6 +1136,7 @@ final class AutoEngine {
                 self.decision.moved(now: AutoEngine.mono())
                 self.report(trigger: "auto", switched: true)
             }
+            if self.searching { self.updateSearching() }        // a manual test inside a search took a line that answers: the search is over now, not at that line's turn in the rotation
         }
         return false
     }
@@ -1207,8 +1252,8 @@ final class AutoEngine {
         let before = hint
         refreshHint()
         // 3.1.0: the link answered while no line does, and brought the same lines — the phone's own network is alive at this moment:
-        // every line is measured once more (confirm, at the next tick), once a search
-        if searching, !pacing.search.confirmed { confirmDue = true }
+        // every line is measured once more (confirm, at the next tick); the box is told once a search
+        if searching { confirmDue = true }
         guard let advice = hint, !searching, !schedule.fallback, !measuring else { return }
         let mine = label(current)
         guard advice.dead.contains(mine), !(advice == before && deadPulledFor == advice) else { return }
