@@ -113,24 +113,19 @@ final class AutoScheduleTests: XCTestCase {
         XCTAssertEqual(s.phase, .first)
     }
 
-    func testSearchingMeasuresEveryLineAtOnceOncePerSearchSecRetriesIgnored() {
+    func testSearchingIsTheFastTrickleOverEveryLineRetriesIgnored() {
         var s = AutoSchedule(); s.reseed(now: 0, order: ["a", "b", "c"], policy: p, draw: 0.5)
         s.searchingBegan(now: 50)
-        XCTAssertEqual(s.action(now: 50, warm: false, watched: false, searching: true, current: "a", due: { _ in false }), .probe(["a", "b", "c"]))   // every line in one measurement, the line in use too, a line waiting its retry too (3.1.0; two a step until then)
-        s.searchStep(now: 50, policy: p)
-        XCTAssertNil(s.action(now: 109, warm: false, watched: false, searching: true, current: "a", due: all))                        // each line once per searchSec (60)
-        XCTAssertEqual(s.action(now: 110, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["a", "b", "c"]))
-        s.searchStep(now: 110, policy: p, slow: true)                                                                                  // the box says the network blocks every line: three times slower
-        XCTAssertNil(s.action(now: 289, warm: false, watched: false, searching: true, current: "a", due: all))
-        XCTAssertEqual(s.action(now: 290, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["a", "b", "c"]))
-        s.searchStep(now: 290, policy: p)
+        XCTAssertEqual(s.action(now: 50, warm: false, watched: false, searching: true, current: "a", due: { _ in false }), .probe(["a", "b"]))   // every line, the line in use too, two at a time
+        s.searchStep(now: 50, count: 2, policy: p)
+        XCTAssertNil(s.action(now: 79, warm: false, watched: false, searching: true, current: "a", due: all))                         // paced: 3 lines, two a step → a step every 30 s, each line once a minute
+        XCTAssertEqual(s.action(now: 80, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["c"]))        // to the end of the rotation…
+        s.searchStep(now: 80, count: 1, policy: p, slow: true)                                                                         // the box says the network blocks every line: three times slower
+        XCTAssertNil(s.action(now: 169, warm: false, watched: false, searching: true, current: "a", due: all))
+        XCTAssertEqual(s.action(now: 170, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["a", "b"]))  // …then round again
+        s.searchStep(now: 170, count: 2, policy: p)
         XCTAssertNil(s.action(now: 700, warm: false, watched: false, searching: true, current: "a", due: all))                        // ten minutes in: only warm or watched
-        XCTAssertEqual(s.action(now: 700, warm: true, watched: false, searching: true, current: "a", due: all), .probe(["a", "b", "c"]))
-        // a search that begins with a measurement of every line just made (the sweep found nothing): the next look a searchSec on
-        var t = AutoSchedule(); t.reseed(now: 0, order: ["a", "b"], policy: p, draw: 0.5)
-        t.searchingBegan(now: 10, firstAt: 10 + Double(p.searchSec))
-        XCTAssertNil(t.action(now: 69, warm: false, watched: false, searching: true, current: "a", due: all))
-        XCTAssertEqual(t.action(now: 70, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["a", "b"]))
+        XCTAssertEqual(s.action(now: 700, warm: true, watched: false, searching: true, current: "a", due: all), .probe(["c"]))
     }
 
     func testTheFallbackLastsOnlyWhileTheTargetAnswersNobody() {
