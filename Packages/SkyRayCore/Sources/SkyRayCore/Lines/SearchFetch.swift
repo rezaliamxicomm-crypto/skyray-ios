@@ -29,7 +29,8 @@ public struct SearchFetch: Equatable {
     public private(set) var episode = 0
     /// this search's "every line failed" has been told to the box: once a search
     public private(set) var confirmed = false
-    private var beganAt: Double = 0
+    /// when this search began (a resumed one: when it first began) — the ten-minute rules count from here
+    public private(set) var beganAt: Double = 0
     private var endedAt: Double? = nil      // when the search last ended, or its engine stopped; nil while one runs (or before the first)
 
     /// the box's `widen_after`: a phone still searching this long after its first call is given more lines
@@ -57,6 +58,13 @@ public struct SearchFetch: Equatable {
     /// The search ended — a line answers again — or the engine that ran it was stopped (the tunnel reloads on other lines).
     public mutating func ended(now: Double) {
         if endedAt == nil { endedAt = now }
+    }
+
+    /// The VPN was switched off (or restarted by anything but the engine's own fetch) while searching: the search is over for
+    /// good — the next one is new, and calls at once. (Android; on the iPhone a new tunnel starts with a new value.)
+    public mutating func reset() {
+        endedAt = nil
+        nextAt = 0
     }
 
     /// A call is being made: nothing else is due until it ends (`done`, which takes the episode this returns).

@@ -74,6 +74,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var asleep = false                       // between sleep() and wake(): nothing new is started
     private var refusals = 0                         // answers in a row that asking again will not change (a link the box does not know, the device limit)
     private var fetchOff: String?                    // why the tunnel no longer fetches by itself in this session (left to the app)
+    private var noFetchSaid: [String: Date] = [:]    // when each reason for making no fetch was last written to the log
     private var snapshotLookedAt: Date?              // the stored subscription's modification time when it was last compared with the running lines
     private var storedDiffersSince: Date?            // …and since when it was found to hold other lines than Xray does
     private var lastStatusAt = Date.distantPast      // the app last asked for the status then: while it asks, it is on screen and fetches by itself
@@ -95,7 +96,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             AppLog.shared = self.log                 // the shared fetch (3.1.0) writes its lines into the tunnel's log here
             self.fetching = false; self.tunnelFetches = 0; self.fetchSkips = 0; self.peakMB = 0
             self.pacing.search = SearchFetch(); self.pacing.lastSearchFetchAt = -1_000_000; self.pacing.lastFailoverFetchAt = -1_000_000
-            self.asleep = false; self.refusals = 0; self.fetchOff = nil
+            self.asleep = false; self.refusals = 0; self.fetchOff = nil; self.noFetchSaid = [:]
             self.snapshotLookedAt = self.snapshotModified(); self.storedDiffersSince = nil
             // a report the tunnel's own fetch carried is cleared here, on this queue: the engine writes the same file from it
             SubscriptionImporter.reportSpent = { [weak self] sent in
@@ -297,9 +298,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// told that no fetch was made and asks again in its own time (SearchFetch.skipped). What repeats is not logged each time.
     private func tunnelFetch(reason: String) {
         guard !stopping, let engine = engine else { return }
-        if appIsWatching || fetching || asleep || fetchOff != nil || !pathWasSatisfied { engine.fetchDone(reason: reason, answered: nil); return }
+        let noFetch: String? = appIsWatching ? "the app is on screen and fetches by itself"
+            : fetching ? "a fetch is already out"
+            : asleep ? "the phone sleeps"
+            : fetchOff != nil ? "left to the app for this session"
+            : !pathWasSatisfied ? "no network"
+            : nil
+        if let why = noFetch {
+            sayNoFetch(reason, why)
+            engine.fetchDone(reason: reason, answered: nil)
+            return
+        }
+        // the phone's code: written by the app when it is next opened after the update — asked again each time, not given up for the session
         guard let code = store.deviceCode, !code.isEmpty else {
-            leaveFetchingToTheApp("this phone's code is not in the App Group yet (the app has not been opened since the update)")
+            sayNoFetch(reason, "this phone's code is not in the App Group yet (the app has not been opened since the update)")
             engine.fetchDone(reason: reason, answered: nil)
             return
         }
@@ -356,6 +368,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self = self else { return }
             self.queue.async { self.tunnelFetched(reason: reason, outcome: ended) }
         }
+    }
+
+    /// Why a fetch the engine asked for is not made — said at most once a reason in five minutes (the engine asks every twenty
+    /// seconds): on a test phone "it never fetched" must have its reason in the log.
+    private func sayNoFetch(_ reason: String, _ why: String) {
+        let now = Date()
+        if let last = noFetchSaid[why], now.timeIntervalSince(last) < 300 { return }
+        noFetchSaid[why] = now
+        log.info("fetch (\(reason)): not made — \(why)")
     }
 
     /// The tunnel gives its own fetching up for this session — said once; the app, when it is opened, fetches and shows what
@@ -429,7 +450,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if modified != snapshotLookedAt {
             snapshotLookedAt = modified
             let stored = store.loadSnapshot().map { LineReport.fingerprint($0.lines.sorted { $0.order < $1.order }) }
-            if let stored = stored, stored != running {
+            // other lines — or the same lines and another country (the box moved this phone: what is open must be dropped, 3.0.2),
+            // which a fetch nobody told the tunnel of leaves as the flag alone
+            if let stored = stored, stored != running || store.exitMoved {
                 if storedDiffersSince == nil { storedDiffersSince = Date() }
             } else {
                 storedDiffersSince = nil

@@ -138,11 +138,11 @@ public struct AutoSchedule: Equatable {
     /// Searching begins: every line in turn, two at a time, the first step at `firstAt` — now, or a few seconds on when the
     /// engine has just measured every line (3.1.0: the sweep that found nothing is what began the search); ends:
     /// `reseed`/`start` as the engine decides.
-    public mutating func searchingBegan(now: Double, firstAt: Double? = nil) {
+    public mutating func searchingBegan(now: Double, firstAt: Double? = nil, since: Double? = nil) {
         cursor = 0; phase = .steady
         nextProbeAt = firstAt ?? now
         currentDueAt = nil
-        searchingSince = now
+        searchingSince = since ?? now      // a search that goes on across a reload (SearchFetch) began when it first began: the ten-minute gate counts from there
     }
 
     /// Searching: one step taken; the rotation wraps without end, each line once per searchSec (two lines a step), three

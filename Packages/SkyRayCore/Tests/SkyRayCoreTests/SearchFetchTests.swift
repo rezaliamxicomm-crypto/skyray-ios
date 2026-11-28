@@ -64,6 +64,20 @@ final class SearchFetchTests: XCTestCase {
         XCTAssertEqual(f.episode, e + 1)
     }
 
+    func testASearchEndedForGoodIsNotResumed() {
+        var f = SearchFetch(); f.began(now: 0)
+        let e = f.started(now: 0, policy: box); f.done(now: 1, answered: true, policy: box, of: e)
+        f.started(now: 21, policy: box); f.done(now: 22, answered: true, policy: box); f.started(now: 42, policy: box); f.done(now: 43, answered: true, policy: box)   // three answered calls: the next is a minute on
+        XCTAssertFalse(f.due(now: 60))
+        f.reset()                                                                                      // the VPN is switched off…
+        f.began(now: 61)                                                                               // …and on again: no line answers still
+        XCTAssertEqual(f.episode, e + 1); XCTAssertEqual(f.answers, 0)
+        XCTAssertTrue(f.due(now: 61))                                                                  // a new search: its call at once
+        XCTAssertEqual(f.beganAt, 61)
+        f.ended(now: 70); f.began(now: 75)
+        XCTAssertEqual(f.beganAt, 61)                                                                  // a resumed search keeps its beginning: the ten-minute rules count from there
+    }
+
     func testACallThatWasNotMadeIsAskedAgainSoonAndCountsAsNothing() {
         var f = SearchFetch(); f.began(now: 0); f.started(now: 0, policy: box)
         f.skipped(now: 0.1, policy: box)

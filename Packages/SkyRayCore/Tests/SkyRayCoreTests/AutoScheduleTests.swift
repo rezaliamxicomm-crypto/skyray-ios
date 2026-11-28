@@ -140,4 +140,18 @@ final class AutoScheduleTests: XCTestCase {
         XCTAssertFalse(AutoSchedule.nextFallback(current: true, targetAnswered: true, fallbackAnswered: false))     // the scout answers: back
         XCTAssertTrue(AutoSchedule.nextFallback(current: true, targetAnswered: false, fallbackAnswered: true))
     }
+
+    func testASearchThatGoesOnAcrossAReloadKeepsItsTenMinuteGate() {
+        // 3.1.0: the tunnel reloaded on lines the box sent, the search goes on in the new engine — the steps' gate ("after ten minutes
+        // only while the phone is in use") counts from the search's own beginning, not from the reload
+        let p = AutoPolicy.parse("search=15,sfetch=60")
+        let all: (String) -> Bool = { _ in true }
+        var s = AutoSchedule(); s.reseed(now: 0, order: ["a", "b"], policy: p, draw: 0.5)
+        s.searchingBegan(now: 700, firstAt: 700, since: 0)
+        XCTAssertNil(s.action(now: 700, warm: false, watched: false, searching: true, current: "a", due: all))        // eleven minutes into the search, nobody using the phone: no step
+        XCTAssertNotNil(s.action(now: 700, warm: true, watched: false, searching: true, current: "a", due: all))      // …in use: a step
+        var fresh = AutoSchedule(); fresh.reseed(now: 0, order: ["a", "b"], policy: p, draw: 0.5)
+        fresh.searchingBegan(now: 700)
+        XCTAssertNotNil(fresh.action(now: 700, warm: false, watched: false, searching: true, current: "a", due: all)) // a new search: its first ten minutes are free
+    }
 }
