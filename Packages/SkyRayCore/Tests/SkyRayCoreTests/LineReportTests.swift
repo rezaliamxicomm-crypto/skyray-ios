@@ -109,4 +109,13 @@ final class LineReportTests: XCTestCase {
         XCTAssertEqual(LineReport.withVpn("", vpnUp: true), "")
         XCTAssertEqual(LineReport.withVpn("", vpnUp: false), "")
     }
+
+    func testTheReportSaysWhatThePhoneWasLikeWhenItWasMade() {
+        let report = "v=1;t=1800000000;trig=search;use=REALITY-relay-FRA4-443;sw=0;l=REALITY-relay-FRA4-443:-1"
+        XCTAssertEqual(LineReport.withPhone(report, net: false, lowPower: true), report + ";net=0;pw=1")
+        XCTAssertEqual(LineReport.withPhone(report, net: true, lowPower: false), report + ";net=1;pw=0")
+        XCTAssertEqual(LineReport.withPhone("", net: false, lowPower: true), "")
+        // and the fetch still adds whether the VPN is up, after it
+        XCTAssertEqual(LineReport.withVpn(LineReport.withPhone(report, net: false, lowPower: false), vpnUp: true), report + ";net=0;pw=0;on=1")
+    }
 }

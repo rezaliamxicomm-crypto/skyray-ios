@@ -82,6 +82,15 @@ public enum LineReport {
     /// tell a phone that is cut from one that was put away. The box ignores a key it does not know. Empty stays empty.
     public static func withVpn(_ report: String, vpnUp: Bool) -> String { report.isEmpty ? "" : report + ";on=" + (vpnUp ? "1" : "0") }
 
+    /// The report as it is kept (3.1.1): with what the phone itself was like WHEN IT WAS MADE — `net` 0 when the phone's own
+    /// network was gone (the tunnel's path monitor), `pw` 1 in Low Power Mode. A report in which no line answers read the same
+    /// for a phone whose lines had died and one in a lift: the box could not tell them apart, and the day's count of cut phones
+    /// held both. Nothing is decided on these in the app; the box ignores a key it does not know. (Android adds `scr`, the
+    /// screen: an extension cannot see it.) Empty stays empty.
+    public static func withPhone(_ report: String, net: Bool, lowPower: Bool) -> String {
+        report.isEmpty ? "" : report + ";net=" + (net ? "1" : "0") + ";pw=" + (lowPower ? "1" : "0")
+    }
+
     /// One text for a set of lines: the same set → the same text, whatever their ids (the line's link without its name)
     /// and whatever Cloudflare's ECH configuration of the hour — the `ech=` value and the `echConfigList` inside an XHTTP
     /// line's `extra=` (its download leg) are left out, or every refresh after Cloudflare rotates it (about hourly)

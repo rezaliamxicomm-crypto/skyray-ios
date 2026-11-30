@@ -271,6 +271,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                 },
                                 onSwitch: { [weak self] member, reason in self?.lineChanged(to: member, reason: reason) })
         engine.onWantFetch = { [weak self] reason in self?.tunnelFetch(reason: reason) }   // 3.1.0: no line answers, or a dead line was left
+        engine.networkDown = !pathWasSatisfied                                            // 3.1.1: an engine made while the phone has no network knows it
         engine.onMeasured = { [weak self] in self?.notePeak() }                           // after many lines at once: the footprint, for the peak
         self.engine = engine
         engine.start()
@@ -574,6 +575,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             guard let self = self else { return }
             let satisfied = path.status == .satisfied
             let signature = PacketTunnelProvider.signature(of: path)
+            self.engine?.networkDown = !satisfied   // 3.1.1: said in every report made meanwhile
             if satisfied, signature == "other", self.networkSignature != "other" {   // the path over our own tunnel (2.1.1): no change of network
                 self.pathWasSatisfied = satisfied
                 return

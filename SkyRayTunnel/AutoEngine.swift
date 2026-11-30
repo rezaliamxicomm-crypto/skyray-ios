@@ -137,6 +137,9 @@ final class AutoEngine {
     private var markedAt: Double = -1_000_000      // when the search's mark was last written
     /// A measurement of many lines at once has ended (the sweep, the confirmation, the new lines): the provider reads the footprint.
     var onMeasured: (() -> Void)?
+    /// The phone's own network is gone (the tunnel's path monitor; 3.1.1). Nothing is decided on it here: every report made
+    /// until a network is back says so (`net=0`), so that the box can tell a phone in a lift from one whose lines have died.
+    var networkDown = false
     /// The engine wants the subscription fetched ("search": no line answers; "failover": a dead line was left). The provider
     /// makes the fetch itself unless the app is on screen (then the app does), and answers with fetchDone (3.1.0).
     var onWantFetch: ((String) -> Void)?
@@ -1320,7 +1323,10 @@ final class AutoEngine {
         let header = LineReport.build(now: Date(), trigger: trigger, inUseRemark: inUse, switched: switched,
                                       results: lines.map { ($0.remark, probedSinceReport.contains($0.id) ? (results[$0.id] ?? 0) : 0) }, rateKbps: passRateKbps,
                                       colds: coldByRemark, pulls: pulled)
-        if let h = header { store.updateTunnelState { $0.lineReport = h }; probedSinceReport.removeAll(); reportedPulls = pulled.count }   // the header is replaced at every pass end: the pulls stay until a fetch has carried one (onFetched)
+        if let h = header {
+            let kept = LineReport.withPhone(h, net: !networkDown, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)   // 3.1.1: what the phone itself was like
+            store.updateTunnelState { $0.lineReport = kept }; probedSinceReport.removeAll(); reportedPulls = pulled.count
+        }   // the header is replaced at every pass end: the pulls stay until a fetch has carried one (onFetched)
     }
 
     /// The box's latest advice (the app's refetch while searching brings a fresh hint): the outage flag follows it.
