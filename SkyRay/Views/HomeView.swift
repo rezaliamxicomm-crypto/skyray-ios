@@ -45,26 +45,28 @@ struct HomeView: View {
 ///
 /// 3.1.1 — a way past it to Connect. Until 3.1.0 its one button was the App Store, and the gate stood in front of Connect: a
 /// phone that was not connected when it was told to update could not connect from the app, though the store may need the
-/// connection. While the VPN is down the gate says "connect first" and has Connect beside Update; it steps aside while that
-/// connect is on its way and is back with its outcome — connected, as the gate it always was.
+/// connection. While the tunnel is down the gate says "connect first" and has Connect beside Update; it steps aside while that
+/// connect is on its way and is back with its outcome — the tunnel up, as the gate it always was. It is raised only once the
+/// VPN's state has been read, and its form follows "up or coming up", so that a reload of the tunnel does not turn it over.
 private struct UpdateGate: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var shown = false
-    @State private var offline = false   // the form the alert was raised in: the VPN down — Connect beside Update
+    @State private var offline = false     // the form the alert was raised in: the tunnel down — Connect beside Update
+    @State private var reraising = false   // a re-raise is on its way: nothing else raises the alert meanwhile
     var body: some View {
         Color.clear
             .alert(isPresented: $shown) {
                 let update = Alert.Button.default(Text(L("update.now"))) {
                     if let u = URL(string: Etha.appStoreURL) { UIApplication.shared.open(u) }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { rearm() }
+                    rearmSoon(after: 1.5)
                 }
                 if offline {
                     return Alert(title: Text(L("update.title")), message: Text(L("update.text.offline")),
                                  primaryButton: .default(Text(L("connect"))) {
                                      Task {
                                          await model.connectPastUpdate()
-                                         rearm()   // nothing started (no line, the system refused): the gate again; a connect on its way holds it back
+                                         rearmSoon(after: 0.6)   // nothing started (no line, the system refused): the gate again; a connect on its way holds it back
                                      }
                                  },
                                  secondaryButton: update)
@@ -72,23 +74,32 @@ private struct UpdateGate: View {
                 return Alert(title: Text(L("update.title")), message: Text(L("update.text")), dismissButton: update)
             }
             .onAppear { rearm() }
+            .onChange(of: model.vpnLoaded) { _ in rearm() }
             .onChange(of: model.updateDue) { _ in rearm() }
             .onChange(of: model.showServers) { _ in rearm() }
             .onChange(of: model.devicesLimit) { _ in rearm() }
             .onChange(of: model.phase) { _ in rearm() }                 // a connect made past the gate has its outcome
-            .onChange(of: model.isConnected) { _ in reform() }           // the VPN came up, or went, under the gate
+            .onChange(of: model.vpnActive) { _ in reform() }             // the tunnel came up, or went, under the gate
             .onChange(of: scenePhase) { if $0 == .active { rearm() } }
             .allowsHitTesting(false)
     }
     private func rearm() {
-        guard model.updateDue, !model.showServers, model.devicesLimit == nil, model.phase != .connecting, !shown else { return }
-        offline = !model.isConnected
+        guard !reraising, model.vpnLoaded, model.updateDue, !model.showServers, model.devicesLimit == nil, model.phase != .connecting, !shown else { return }
+        offline = !model.vpnActive
         shown = true
     }
-    /// The alert's form follows the VPN's state: an alert cannot be changed while it is up, so it is taken down and raised again.
+    /// An alert that has just gone down — a button was tapped, or its form changed — is raised again a moment later: a
+    /// presentation made in the same turn as a dismissal can be dropped, and `shown` would then say "up" with nothing on screen.
+    private func rearmSoon(after seconds: Double) {
+        guard !reraising else { return }
+        reraising = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { reraising = false; rearm() }
+    }
+    /// The alert's form follows the tunnel's state: an alert cannot be changed while it is up, so it is taken down and raised again.
     private func reform() {
-        guard shown, offline == model.isConnected else { rearm(); return }
+        guard shown else { rearm(); return }
+        guard offline == model.vpnActive else { return }   // the form that is up is the right one
         shown = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rearm() }
+        rearmSoon(after: 0.6)
     }
 }

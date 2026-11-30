@@ -112,6 +112,11 @@ final class AppModel: ObservableObject {
     var lines: [Line] { snapshot?.lines ?? [] }
     var hasSubscription: Bool { !(snapshot?.lines.isEmpty ?? true) }
     var isConnected: Bool { vpn.status == .connected }
+    /// The tunnel is up or coming up (connected, connecting, reasserting during a reload): what the update gate takes its form
+    /// from (3.1.1) — "connected" alone reads false through every reload and would offer Connect into a tunnel that runs.
+    var vpnActive: Bool { vpn.isActive }
+    /// The VPN's state has been read from the system (3.1.1): until then it reads "not configured", and the update gate waits.
+    @Published private(set) var vpnLoaded = false
 
     var stateText: String {
         switch phase {
@@ -165,6 +170,7 @@ final class AppModel: ObservableObject {
         // A line pinned by hand in 1.3.x would have no screen to unpin it now: nobody is pinned in 2.0.0.
         if store.selection.pinned { store.updateSelection { $0.pinned = false }; AppLog.info("launch: back to Auto") }
         await vpn.load()
+        vpnLoaded = true
         await onActive()
         await DevTools.applyLaunchArguments(model: self)
     }
@@ -190,7 +196,7 @@ final class AppModel: ObservableObject {
     private func statusChanged(_ status: NEVPNStatus) {
         switch status {
         case .connected:
-            rateOnLatency = phase == .connecting   // the customer's own Connect, not the state found on opening or a reconnect by the system
+            rateOnLatency = phase == .connecting && !updateDue   // the customer's own Connect, not the state found on opening or a reconnect by the system — and no rating ask over the update gate
             phase = .idle
             Task {
                 await self.pollStatus()

@@ -75,9 +75,10 @@ public struct AutoPolicy: Equatable, Codable {
 
     public static let `default` = AutoPolicy()
     public static let stallMinUpBytes: Int64 = 2048
+    /// this much leaving between two samples, sample after sample: the far end is taking it (an upload of 16 kbit/s or more)
+    public static let stallFlowBytes: Int64 = 2048
 
-    /// A traffic sample: bytes up and down at a moment — the tunnel's packets for the idle and warm clocks and the rate, its TCP
-    /// payload for the stall detector.
+    /// A traffic sample: the tunnel's packets up and down at a moment (the idle and warm clocks, the rate).
     public struct Sample: Equatable {
         public let at: Date
         public let up: Int64
@@ -110,21 +111,38 @@ public struct AutoPolicy: Equatable, Codable {
         return shouldSwitch(currentMs: currentMs, bestMs: bestMs) ? best : nil
     }
 
-    /// A stall (3.1.1): among the samples (oldest first), between the newest and the newest one at least stallSec older, at
-    /// least stallMinUpBytes went out and not one byte came back. The bytes are the tunnel's own TCP payload counters
-    /// (HevTunnel.payload; Android's TProxyService.payload): what the apps handed to the core and what the core handed back,
-    /// counted as it passes — a line the network has cut mid-flow and new connections that never come up both read so.
-    /// Never with the box's `stallon` 0.
+    /// One reading of the tunnel's TCP payload counters (HevTunnel.payload; Android's TProxyService.payload): `up`, what the phone's
+    /// apps have sent, handed to the core; `down`, what the core has handed back for them; `answered`, what `up` read when payload
+    /// last came back. `waiting` — what was sent since — is still without an answer. `at`: seconds on the engine's own clock.
+    public struct StallSample: Equatable {
+        public let at: Double
+        public let up: Int64
+        public let down: Int64
+        public let answered: Int64
+        public init(at: Double, up: Int64, down: Int64, answered: Int64) { self.at = at; self.up = up; self.down = down; self.answered = answered }
+        public var waiting: Int64 { max(0, up - answered) }
+    }
+
+    /// A stall (3.1.1): at least stallMinUpBytes have been waiting for an answer for stallSec, and not one byte has come back
+    /// since. Over the samples (oldest first): the newest one at least stallSec old already had that much waiting, nothing came
+    /// back between it and the newest — and it is no upload in flight: bytes that go on leaving second after second
+    /// (stallFlowBytes a sample) are being taken at the far end; onto a line that carries nothing the core's buffers fill in a
+    /// moment and the flow stops. A line the network has cut mid-flow and new connections that never come up both read as a
+    /// stall; a burst of requests after a quiet spell does not — its bytes have not waited. Never with the box's `stallon` 0.
     ///
-    /// Until 3.1.0 the same rule read the tunnel's packet counters, which count the tunnel's own TCP answers: every ACK to an
-    /// app was "bytes back", so a line that carried nothing never read as a stall, and a burst of the QUIC this config blocks
-    /// always did. Its verifying pull found the line whole 99.3 % of 21,930 times (seven days to 2026-11-30) — twenty-two
-    /// alarms a phone a day. (Android read its core's inbound counters: 44 of 44 whole.)
-    public func stalled(_ samples: [Sample], now: Date) -> Bool {
+    /// Until 3.1.0 the rule compared two samples stallSec apart — "bytes up and none down between them", whenever in that
+    /// window the bytes had left — and read the tunnel's packet counters, which count the tunnel's own TCP answers: every ACK to
+    /// an app was "bytes back". That hid the rule's haste for TCP, so a line that carried nothing never read as a stall, and
+    /// left the QUIC this config blocks to set it off. Its verifying pull found the line whole 99.3 % of 21,930 times (seven
+    /// days to 2026-11-30) — twenty-two alarms a phone a day. (Android read its core's inbound counters: 44 of 44 whole.)
+    public func stalled(_ samples: [StallSample], now: Double) -> Bool {
         guard stallOn > 0, samples.count >= 2, let newest = samples.last else { return false }
-        let since = now.addingTimeInterval(-TimeInterval(stallSec))
-        guard let base = samples.last(where: { $0.at <= since }), base != newest else { return false }
-        return newest.up - base.up >= AutoPolicy.stallMinUpBytes && newest.down - base.down <= 0
+        guard let at = samples.lastIndex(where: { $0.at <= now - Double(stallSec) }), at != samples.count - 1 else { return false }
+        let base = samples[at]
+        if newest.down != base.down { return false }                          // something has come back since
+        if base.waiting < AutoPolicy.stallMinUpBytes { return false }         // too little had been waiting that long
+        for i in at..<(samples.count - 1) where samples[i + 1].up - samples[i].up < AutoPolicy.stallFlowBytes { return true }
+        return false                                                          // every sample since saw the bytes still leaving: an upload in flight
     }
 
     /// The header's "key=value" list over base: unknown keys ignored, each value clamped to its range, a value that is

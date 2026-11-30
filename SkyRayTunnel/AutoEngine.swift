@@ -95,7 +95,7 @@ final class AutoEngine {
     private let policy: AutoPolicy
     private let apiPort: Int
     private let traffic: () -> (up: Int64, down: Int64)            // the tunnel's packets: the idle and warm clocks, the rate
-    private let payload: () -> (up: Int64, down: Int64)            // the sessions' TCP payload (3.1.1): the stall detector's
+    private let payload: () -> (up: Int64, down: Int64, answered: Int64)   // the sessions' TCP payload (3.1.1): the stall detector's
     private let onSwitch: (Line, String) -> Void
     private let measureQueue = DispatchQueue(label: "com.allion.skyray.tunnel.measure", attributes: .concurrent)
     private let idOf: [String: String]            // label → id
@@ -113,7 +113,7 @@ final class AutoEngine {
     private var network: String
     private var hint: Hint?
     private var samples: [AutoPolicy.Sample] = []
-    private var stallSamples: [AutoPolicy.Sample] = []             // 3.1.1: what the apps sent and what came back for them (HevTunnel.payload)
+    private var stallSamples: [AutoPolicy.StallSample] = []        // 3.1.1: what the apps sent, what came back, what still waits (HevTunnel.payload)
     private var rateSamples: [(at: Double, down: Int64)] = []
     private var passRateKbps: Int64 = 0
     private var lastTrafficAt: Double
@@ -142,7 +142,15 @@ final class AutoEngine {
     var onMeasured: (() -> Void)?
     /// The phone's own network is gone (the tunnel's path monitor; 3.1.1). Nothing is decided on it here: every report made
     /// until a network is back says so (`net=0`), so that the box can tell a phone in a lift from one whose lines have died.
-    var networkDown = false
+    var networkDown = false {
+        didSet {
+            // a search usually begins seconds before the system gives the network up: the report it made then said "a network"
+            // and would ride the next fetch so. While searching, the report that is kept is told.
+            guard networkDown, !oldValue, searching, !stopped, let kept = store.tunnelState.lineReport else { return }
+            let told = LineReport.netGone(kept)
+            if told != kept { store.updateTunnelState { $0.lineReport = told } }
+        }
+    }
     /// The engine wants the subscription fetched ("search": no line answers; "failover": a dead line was left). The provider
     /// makes the fetch itself unless the app is on screen (then the app does), and answers with fetchDone (3.1.0).
     var onWantFetch: ((String) -> Void)?
@@ -160,7 +168,8 @@ final class AutoEngine {
     private static let samplesKept = 32
     private static let stallProbeGap: Double = 10
     private static let stallFalseAlarmRest: Double = 60
-    private static let stallAfterSwitch: Double = 20     // the detector rests this long after a change of line
+    private static let stallAfterSwitch: Double = 20     // the detector rests this long after a start, a change of line, a search's end
+    private static let sampleGap: Double = 3             // a tick this late was a held queue: the detector's samples begin again
     private static let networkSettle: Double = 5         // 15 until 2.1.0; Connect itself no longer counts as a change
     private static let startDelay: Double = 2            // the first probe after Connect waits for the tunnel to settle
     private static let earlyRetryWindow: Double = 10     // a first probe that fails within this gets one more try…
@@ -186,7 +195,7 @@ final class AutoEngine {
 
     init(queue: DispatchQueue, store: SkyRayStore, log: RingLog, lines: [Line], policy: AutoPolicy, apiPort: Int, current: String,
          network: String, hint: Hint?, pacing: FetchPacing, traffic: @escaping () -> (up: Int64, down: Int64),
-         payload: @escaping () -> (up: Int64, down: Int64), onSwitch: @escaping (Line, String) -> Void) {
+         payload: @escaping () -> (up: Int64, down: Int64, answered: Int64), onSwitch: @escaping (Line, String) -> Void) {
         self.queue = queue; self.store = store; self.log = log; self.lines = lines; self.policy = policy; self.apiPort = apiPort
         self.pacing = pacing
         self.current = current; self.traffic = traffic; self.payload = payload; self.onSwitch = onSwitch
@@ -229,6 +238,7 @@ final class AutoEngine {
             }
         }
         startedAt = AutoEngine.mono(); lastPassWall = Date()
+        stallQuietUntil = startedAt + AutoEngine.stallAfterSwitch   // 3.1.1: a tunnel's first seconds are no measure — every app dials at once, and nothing has answered yet
         schedule.start(now: startedAt, order: order(), delay: AutoEngine.startDelay)   // the first probe two seconds on, when the tunnel has settled (2.1.1)
         log.info("auto: \(lines.count) lines behind the balancer, on \(name(current)); network \(network), \(health.entries.count) lines remembered\(hint.map { ", the box advises \($0.order.count) (\($0.dead.count) dead\($0.outage ? ", outage" : ""))" } ?? ""); a pass every \(policy.roundSec) s, the first at \(policy.firstPaceSec) s a step")
         let t = DispatchSource.makeTimerSource(queue: queue)
@@ -364,7 +374,10 @@ final class AutoEngine {
                 if !pacing.search.confirmed || held { confirm(); return }
             }
         }
-        if !searching, now >= stallQuietUntil, policy.stalled(stallSamples, now: Date()) {
+        // judged at the newest sample's own time, and once more by the policy the last fetch brought: the box's `stallon` 0 (or a
+        // longer `stall`) reaches a tunnel that stays up
+        if !searching, now >= stallQuietUntil, let judgedAt = stallSamples.last?.at, policy.stalled(stallSamples, now: judgedAt),
+           AutoPolicy.parse(store.loadSnapshot()?.info.autoPolicy).stalled(stallSamples, now: judgedAt) {
             stallQuietUntil = now + AutoEngine.stallProbeGap
             log.warn("auto: bytes out and none back for \(policy.stallSec) s on \(name(current))")
             failover(reason: "stall")
@@ -403,11 +416,11 @@ final class AutoEngine {
         if let last = samples.last, t.up != last.up || t.down != last.down { lastTrafficAt = now }
         samples.append(AutoPolicy.Sample(at: Date(), up: t.up, down: t.down))
         if samples.count > AutoEngine.samplesKept { samples.removeFirst(samples.count - AutoEngine.samplesKept) }
-        // the stall detector's samples: the sessions' TCP payload. Counters begun again (another tunnel under this engine): nothing
-        // is read across it
+        // the stall detector's samples: the sessions' TCP payload, on the engine's own clock. Counters begun again (another tunnel
+        // under this engine) or a tick that came late: nothing is read across it
         let p = payload()
-        if let last = stallSamples.last, p.up < last.up || p.down < last.down { stallSamples.removeAll() }
-        stallSamples.append(AutoPolicy.Sample(at: Date(), up: p.up, down: p.down))
+        if let last = stallSamples.last, p.up < last.up || p.down < last.down || now - last.at > AutoEngine.sampleGap { stallSamples.removeAll() }
+        stallSamples.append(AutoPolicy.StallSample(at: now, up: p.up, down: p.down, answered: p.answered))
         if stallSamples.count > AutoEngine.samplesKept { stallSamples.removeFirst(stallSamples.count - AutoEngine.samplesKept) }
         rateSamples.append((at: now, down: t.down))
         rateSamples.removeAll { now - $0.at > AutoEngine.rateWindow + AutoEngine.tick }
@@ -1405,6 +1418,9 @@ final class AutoEngine {
                 askFetch("search", now: now)                   // the report is in the App Group: the fetch carries it
             }
         } else {
+            // 3.1.1: what the apps asked in vain while no line answered still waits; the line that answers again is not judged by it
+            stallSamples.removeAll()
+            stallQuietUntil = max(stallQuietUntil, now + AutoEngine.stallAfterSwitch)
             markSearching(false)
             confirmDue = false
             pacing.search.ended(now: now)

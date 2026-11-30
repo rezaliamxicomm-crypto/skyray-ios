@@ -21,8 +21,8 @@ tar -xJf "$TARBALL" -C build/hev-src --strip-components=1
 pushd build/hev-src >/dev/null
 # SkyRay (3.1.1): the tunnel counts its sessions' payload — what the apps sent and what came back for them, TCP and UDP
 # apart (hev_socks5_tunnel_stats_payload, HevTunnel.payload) — beside its packet counters, which also count this stack's own
-# TCP answers and so cannot tell a line that carries nothing. The patch is made against this very release: it applies
-# without an offset or it is not applied.
+# TCP answers and so cannot tell a line that carries nothing. The patch is made against this very release (the tarball is
+# pinned by its hash): it applies with no fuzz or the build stops.
 patch -p1 -s -F0 < ../../Vendor/hev-payload-stats.patch
 grep -q 'hev_socks5_tunnel_stats_payload' src/hev-main.h || { echo "the payload counters are not in the header"; exit 1; }
 grep -q 'hev_socks5_tunnel_stats_payload_add (0, 0, s)' src/hev-socks5-session-tcp.c || { echo "the payload counters are not in the TCP session"; exit 1; }

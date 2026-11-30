@@ -54,5 +54,7 @@ upstream builds and publishes `libxray-apple-cgo.zip` as a release named `libxra
 change to `echfetch/` alone does the same). Then put that release's name, the zip's address and its sha256 (in the
 release notes; check it with `shasum -a 256` of the download) into `Vendor/libxray.lock`, and re-read upstream's
 README against `docs/libxray-api.md`. `echfetch/` is the same in the Android repository: change it in both. hev-socks5-tunnel: `tag`, `asset` and `sha256` in `Vendor/hev.lock`
-(the release's `.tar.xz`). Then push, and re-run the device checklist: connect on a WS line and an XHTTP line, watch
+(the release's `.tar.xz`) — and `Vendor/hev-payload-stats.patch` made again against that release (the payload counters Auto's
+stall detector reads; the same edit as the Android repository's `ci/hev-payload-stats.patch`): `scripts/fetch-hev.sh` applies
+it with no fuzz and stops the build when it does not fit. Then push, and re-run the device checklist: connect on a WS line and an XHTTP line, watch
 `tunnel.log`'s memory lines.

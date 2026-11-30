@@ -12,12 +12,14 @@ public final class HevTunnel {
     }
 
     /// The sessions' payload (3.1.1; Vendor/hev-payload-stats.patch): the bytes the phone's apps sent, handed to the core, and
-    /// the bytes the core gave back for them, TCP and UDP apart, counted as they pass and begun again with each tunnel.
+    /// the bytes the core gave back for them, TCP and UDP apart, counted as they pass and begun again with each tunnel — and
+    /// `tcpAnswered`, what `tcpUp` read when TCP payload last came back: what was sent since still waits for an answer.
     public struct Payload: Equatable {
         public let tcpUp: Int
         public let tcpDown: Int
         public let udpUp: Int
         public let udpDown: Int
+        public let tcpAnswered: Int
     }
 
     private var thread: Thread?
@@ -81,8 +83,8 @@ public final class HevTunnel {
     /// What Auto's stall detector reads (its TCP half): the packet counters of stats() also count the tunnel's own TCP
     /// answers — every ACK and SYN-ACK is a packet to the app — so "nothing came back" cannot be read from them.
     public func payload() -> Payload {
-        var tu = 0, td = 0, uu = 0, ud = 0
-        hev_socks5_tunnel_stats_payload(&tu, &td, &uu, &ud)
-        return Payload(tcpUp: tu, tcpDown: td, udpUp: uu, udpDown: ud)
+        var tu = 0, td = 0, uu = 0, ud = 0, ta = 0
+        hev_socks5_tunnel_stats_payload(&tu, &td, &uu, &ud, &ta)
+        return Payload(tcpUp: tu, tcpDown: td, udpUp: uu, udpDown: ud, tcpAnswered: ta)
     }
 }

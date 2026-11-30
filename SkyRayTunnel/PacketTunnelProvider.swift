@@ -271,7 +271,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                                 },
                                 payload: { [weak self] in                     // 3.1.1: the stall detector's — the sessions' TCP payload
                                     let p = self?.hev.payload()
-                                    return (up: Int64(p?.tcpUp ?? 0), down: Int64(p?.tcpDown ?? 0))
+                                    return (up: Int64(p?.tcpUp ?? 0), down: Int64(p?.tcpDown ?? 0), answered: Int64(p?.tcpAnswered ?? 0))
                                 },
                                 onSwitch: { [weak self] member, reason in self?.lineChanged(to: member, reason: reason) })
         engine.onWantFetch = { [weak self] reason in self?.tunnelFetch(reason: reason) }   // 3.1.0: no line answers, or a dead line was left

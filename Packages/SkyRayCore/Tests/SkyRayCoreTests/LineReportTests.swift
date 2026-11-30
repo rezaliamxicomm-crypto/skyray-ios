@@ -118,4 +118,13 @@ final class LineReportTests: XCTestCase {
         // and the fetch still adds whether the VPN is up, after it
         XCTAssertEqual(LineReport.withVpn(LineReport.withPhone(report, net: false, lowPower: false), vpnUp: true), report + ";net=0;pw=0;on=1")
     }
+
+    func testAKeptReportIsToldThatTheNetworkHasGone() {
+        let report = "v=1;t=1800000000;trig=search;use=REALITY-relay-FRA4-443;sw=0;l=REALITY-relay-FRA4-443:-1"
+        XCTAssertEqual(LineReport.netGone(report + ";net=1;pw=0"), report + ";net=0;pw=0")
+        XCTAssertEqual(LineReport.netGone(report + ";net=0;pw=0"), report + ";net=0;pw=0")
+        XCTAssertEqual(LineReport.netGone(report + ";pw=0"), report + ";pw=0;net=0")     // it said nothing of the network
+        XCTAssertEqual(LineReport.netGone(""), "")
+        XCTAssertEqual(LineReport.netGone("v=1;use=subnet=1x;net=1"), "v=1;use=subnet=1x;net=0")   // only the key itself
+    }
 }

@@ -91,6 +91,17 @@ public enum LineReport {
         report.isEmpty ? "" : report + ";net=" + (net ? "1" : "0") + ";pw=" + (lowPower ? "1" : "0")
     }
 
+    /// A kept report told that the phone's own network has gone since it was made: `net=1` becomes `net=0`; a report that says
+    /// nothing of the network gets the key. A search begins seconds before the system gives a network up, and its report would
+    /// otherwise ride the next fetch saying "a network". Empty stays empty.
+    public static func netGone(_ report: String) -> String {
+        if report.isEmpty { return "" }
+        var parts = report.components(separatedBy: ";")
+        if parts.contains("net=0") { return report }
+        if let i = parts.firstIndex(of: "net=1") { parts[i] = "net=0"; return parts.joined(separator: ";") }
+        return report + ";net=0"
+    }
+
     /// One text for a set of lines: the same set → the same text, whatever their ids (the line's link without its name)
     /// and whatever Cloudflare's ECH configuration of the hour — the `ech=` value and the `echConfigList` inside an XHTTP
     /// line's `extra=` (its download leg) are left out, or every refresh after Cloudflare rotates it (about hourly)
