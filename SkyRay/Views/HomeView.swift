@@ -40,27 +40,55 @@ struct HomeView: View {
     }
 }
 
-/// The update screen (3.0.0): the box's X-Etha-App-Min is above this build — one way out, the App Store. A gate: it comes back when the
-/// app returns from the store without the update, and it waits while the Servers sheet or the device-limit alert is up (one presentation at a time).
+/// The update screen (3.0.0): the box's X-Etha-App-Min is above this build. A gate: it comes back when the app returns from the
+/// store without the update, and it waits while the Servers sheet or the device-limit alert is up (one presentation at a time).
+///
+/// 3.1.1 — a way past it to Connect. Until 3.1.0 its one button was the App Store, and the gate stood in front of Connect: a
+/// phone that was not connected when it was told to update could not connect from the app, though the store may need the
+/// connection. While the VPN is down the gate says "connect first" and has Connect beside Update; it steps aside while that
+/// connect is on its way and is back with its outcome — connected, as the gate it always was.
 private struct UpdateGate: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var shown = false
+    @State private var offline = false   // the form the alert was raised in: the VPN down — Connect beside Update
     var body: some View {
         Color.clear
             .alert(isPresented: $shown) {
-                Alert(title: Text(L("update.title")), message: Text(L("update.text")),
-                      dismissButton: .default(Text(L("update.now"))) {
-                          if let u = URL(string: Etha.appStoreURL) { UIApplication.shared.open(u) }
-                          DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { rearm() }
-                      })
+                let update = Alert.Button.default(Text(L("update.now"))) {
+                    if let u = URL(string: Etha.appStoreURL) { UIApplication.shared.open(u) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { rearm() }
+                }
+                if offline {
+                    return Alert(title: Text(L("update.title")), message: Text(L("update.text.offline")),
+                                 primaryButton: .default(Text(L("connect"))) {
+                                     Task {
+                                         await model.connectPastUpdate()
+                                         rearm()   // nothing started (no line, the system refused): the gate again; a connect on its way holds it back
+                                     }
+                                 },
+                                 secondaryButton: update)
+                }
+                return Alert(title: Text(L("update.title")), message: Text(L("update.text")), dismissButton: update)
             }
             .onAppear { rearm() }
             .onChange(of: model.updateDue) { _ in rearm() }
             .onChange(of: model.showServers) { _ in rearm() }
             .onChange(of: model.devicesLimit) { _ in rearm() }
+            .onChange(of: model.phase) { _ in rearm() }                 // a connect made past the gate has its outcome
+            .onChange(of: model.isConnected) { _ in reform() }           // the VPN came up, or went, under the gate
             .onChange(of: scenePhase) { if $0 == .active { rearm() } }
             .allowsHitTesting(false)
     }
-    private func rearm() { if model.updateDue, !model.showServers, model.devicesLimit == nil { shown = true } }
+    private func rearm() {
+        guard model.updateDue, !model.showServers, model.devicesLimit == nil, model.phase != .connecting, !shown else { return }
+        offline = !model.isConnected
+        shown = true
+    }
+    /// The alert's form follows the VPN's state: an alert cannot be changed while it is up, so it is taken down and raised again.
+    private func reform() {
+        guard shown, offline == model.isConnected else { rearm(); return }
+        shown = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { rearm() }
+    }
 }

@@ -2584,6 +2584,29 @@
         }
       }
     },
+    "update.text.offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SkyRay needs an update. Connect first: the update is downloaded through the connection."
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اسکای‌ری باید به‌روز شود. ابتدا متصل شوید؛ به‌روزرسانی از راه همین اتصال دریافت می‌شود."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SkyRay нужно обновить. Сначала подключитесь: обновление загружается через соединение."
+          }
+        }
+      }
+    },
     "update.now": {
       "extractionState": "manual",
       "localizations": {

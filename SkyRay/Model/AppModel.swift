@@ -466,6 +466,12 @@ final class AppModel: ObservableObject {
 
     // MARK: connecting
 
+    /// Connect, from the update gate (3.1.1): never the other half of the button — a tunnel that is up or coming up is left alone.
+    func connectPastUpdate() async {
+        guard !vpn.isActive, phase == .idle else { return }
+        await connectTapped()
+    }
+
     func connectTapped() async {
         guard hasSubscription else { return }
         if vpn.isActive {
