@@ -50,6 +50,20 @@ final class AutoPolicyTests: XCTestCase {
         XCTAssertFalse(p.stalled([AutoPolicy.Sample(at: t0, up: 1000, down: 5000), AutoPolicy.Sample(at: t0 + 8, up: 1500, down: 5000)], now: t0 + 8))
         XCTAssertFalse(p.stalled([AutoPolicy.Sample(at: t0, up: 1000, down: 5000), AutoPolicy.Sample(at: t0 + 8, up: 9000, down: 5100)], now: t0 + 8))
         XCTAssertFalse(p.stalled([AutoPolicy.Sample(at: t0, up: 1000, down: 5000)], now: t0 + 8))
+        XCTAssertFalse(p.stalled([AutoPolicy.Sample(at: t0, up: 1000, down: 5000), AutoPolicy.Sample(at: t0 + 8, up: 9000, down: 5001)], now: t0 + 8))   // one byte came back
+        XCTAssertFalse(p.stalled([], now: t0 + 8))
+    }
+
+    func testTheBoxCanQuietTheDetectorOfThisVersion() {
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let s = [AutoPolicy.Sample(at: t0, up: 0, down: 0), AutoPolicy.Sample(at: t0 + 5, up: 9000, down: 0)]
+        XCTAssertEqual(AutoPolicy.default.stallOn, 1)
+        XCTAssertTrue(AutoPolicy.default.stalled(s, now: t0 + 5))
+        XCTAssertFalse(AutoPolicy.parse("stallon=0").stalled(s, now: t0 + 5))
+        XCTAssertTrue(AutoPolicy.parse("stallon=1").stalled(s, now: t0 + 5))
+        XCTAssertEqual(AutoPolicy.parse("stallon=9").stallOn, 1); XCTAssertEqual(AutoPolicy.parse("stallon=-4").stallOn, 0)
+        XCTAssertEqual(AutoPolicy.parse("stallon=x").stallOn, 1)
+        XCTAssertFalse(AutoPolicy.parse("stall=10").stalled(s, now: t0 + 5))   // the window follows the header's `stall`, as before
     }
 
     func testTheHeaderReplacesValuesWithinBoundsAndIgnoresTheRest() {

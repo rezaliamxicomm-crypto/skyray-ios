@@ -6,8 +6,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 TAG=$(sed -n 's/^tag=//p' Vendor/hev.lock); ASSET=$(sed -n 's/^asset=//p' Vendor/hev.lock); SHA=$(sed -n 's/^sha256=//p' Vendor/hev.lock)
 DEST=Packages/SkyRayHev/Vendor
-# The stamp carries this script's own hash: a change to the recipe (the lwIP buffer patch, the flags) rebuilds.
-STAMP="$TAG-$(shasum -a 256 "$0" | cut -c1-12)"
+# The stamp carries this script's own hash and the payload patch's: a change to the recipe (the lwIP buffer patch, the
+# flags, the counters) rebuilds.
+STAMP="$TAG-$(cat "$0" Vendor/hev-payload-stats.patch | shasum -a 256 | cut -c1-12)"
 if [ -f "$DEST/HevSocks5Tunnel.xcframework/Info.plist" ] && [ "$(cat "$DEST/.tag" 2>/dev/null || true)" = "$STAMP" ]; then
   echo "hev-socks5-tunnel $TAG already in place"; exit 0
 fi
@@ -18,6 +19,13 @@ echo "$SHA  $TARBALL" | shasum -a 256 -c -
 rm -rf build/hev-src && mkdir -p build/hev-src
 tar -xJf "$TARBALL" -C build/hev-src --strip-components=1
 pushd build/hev-src >/dev/null
+# SkyRay (3.1.1): the tunnel counts its sessions' payload — what the apps sent and what came back for them, TCP and UDP
+# apart (hev_socks5_tunnel_stats_payload, HevTunnel.payload) — beside its packet counters, which also count this stack's own
+# TCP answers and so cannot tell a line that carries nothing. The patch is made against this very release: it applies
+# without an offset or it is not applied.
+patch -p1 -s -F0 < ../../Vendor/hev-payload-stats.patch
+grep -q 'hev_socks5_tunnel_stats_payload' src/hev-main.h || { echo "the payload counters are not in the header"; exit 1; }
+grep -q 'hev_socks5_tunnel_stats_payload_add (0, 0, s)' src/hev-socks5-session-tcp.c || { echo "the payload counters are not in the TCP session"; exit 1; }
 # lwIP buffers as shipped are 64 KiB each way per TCP session (TCP_MSS 8191 × 8): with a browser's burst that is the
 # memory that took the extension to iOS's 50 MiB limit. lwIP terminates the phone's TCP locally, so a small window
 # costs nothing over the in-phone hop; 4 × 1460 caps a session at about 12 KiB.

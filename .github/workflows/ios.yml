@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: Packages/SkyRayHev/Vendor
-          key: hev-${{ hashFiles('Vendor/hev.lock', 'scripts/fetch-hev.sh') }}-${{ runner.arch }}
+          key: hev-${{ hashFiles('Vendor/hev.lock', 'scripts/fetch-hev.sh', 'Vendor/hev-payload-stats.patch') }}-${{ runner.arch }}
 
       - name: hev-socks5-tunnel (pinned source release, sha256 verified, built here)
         run: scripts/fetch-hev.sh

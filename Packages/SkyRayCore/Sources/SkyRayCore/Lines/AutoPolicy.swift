@@ -4,7 +4,7 @@ import Foundation
 /// line of the subscription behind one balancer; the extension measures the lines through that core (AutoEngine) and
 /// holds the balancer to the best, so a change of line moves new connections only and cuts nothing that is open. The
 /// numbers here are the policy's defaults; the service's header X-Etha-Auto ("round=180,failed=900,idle=600,
-/// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15") replaces any of them on the next
+/// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15,stallon=1") replaces any of them on the next
 /// fetch, so they change without a release.
 public struct AutoPolicy: Equatable, Codable {
     /// every line measured once in this long, one probe at a time (the trickle), while the tunnel is in use
@@ -56,6 +56,9 @@ public struct AutoPolicy: Equatable, Codable {
     public var pullCapPerHour: Int = 6
     /// a pull that has not finished within this long counts as not carrying
     public var pullWinSec: Int = 15
+    /// the stall detector (3.1.1): 1 on, 0 never fires. A key older versions do not know: the box can quiet this version's
+    /// detector — the first to read the tunnel's own payload — without a release and without touching theirs.
+    public var stallOn: Int = 1
 
     public init() {}
     public init(roundSec: Int, failedRetrySec: Int, idleSec: Int, marginPct: Int, floorMs: Int, stallSec: Int,
@@ -73,7 +76,8 @@ public struct AutoPolicy: Equatable, Codable {
     public static let `default` = AutoPolicy()
     public static let stallMinUpBytes: Int64 = 2048
 
-    /// A traffic sample: the inbound's bytes up and down at a moment.
+    /// A traffic sample: bytes up and down at a moment — the tunnel's packets for the idle and warm clocks and the rate, its TCP
+    /// payload for the stall detector.
     public struct Sample: Equatable {
         public let at: Date
         public let up: Int64
@@ -106,10 +110,18 @@ public struct AutoPolicy: Equatable, Codable {
         return shouldSwitch(currentMs: currentMs, bestMs: bestMs) ? best : nil
     }
 
-    /// A stall: among the samples (oldest first), between the newest and the newest one at least stallSec older, at
-    /// least stallMinUpBytes went out and nothing came back.
+    /// A stall (3.1.1): among the samples (oldest first), between the newest and the newest one at least stallSec older, at
+    /// least stallMinUpBytes went out and not one byte came back. The bytes are the tunnel's own TCP payload counters
+    /// (HevTunnel.payload; Android's TProxyService.payload): what the apps handed to the core and what the core handed back,
+    /// counted as it passes — a line the network has cut mid-flow and new connections that never come up both read so.
+    /// Never with the box's `stallon` 0.
+    ///
+    /// Until 3.1.0 the same rule read the tunnel's packet counters, which count the tunnel's own TCP answers: every ACK to an
+    /// app was "bytes back", so a line that carried nothing never read as a stall, and a burst of the QUIC this config blocks
+    /// always did. Its verifying pull found the line whole 99.3 % of 21,930 times (seven days to 2026-11-30) — twenty-two
+    /// alarms a phone a day. (Android read its core's inbound counters: 44 of 44 whole.)
     public func stalled(_ samples: [Sample], now: Date) -> Bool {
-        guard samples.count >= 2, let newest = samples.last else { return false }
+        guard stallOn > 0, samples.count >= 2, let newest = samples.last else { return false }
         let since = now.addingTimeInterval(-TimeInterval(stallSec))
         guard let base = samples.last(where: { $0.at <= since }), base != newest else { return false }
         return newest.up - base.up >= AutoPolicy.stallMinUpBytes && newest.down - base.down <= 0
@@ -146,6 +158,7 @@ public struct AutoPolicy: Equatable, Codable {
             case "pull": p.pullKb = min(max(v, 0), 256)
             case "pullcap": p.pullCapPerHour = min(max(v, 0), 60)
             case "pullwin": p.pullWinSec = min(max(v, 5), 60)
+            case "stallon": p.stallOn = min(max(v, 0), 1)
             default: break
             }
         }
