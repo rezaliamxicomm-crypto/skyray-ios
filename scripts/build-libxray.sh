@@ -2,8 +2,7 @@
 # Builds LibXray.xcframework from XTLS/libXray at the tag pinned in Vendor/libxray-source.lock, with the
 # subscription fetch with Encrypted Client Hello compiled into its C bridge: echfetch/echfetch.go,
 # echfetch/echfetch_darwin.go and echfetch/signature.go (the signed answer) as package main, and libxray/*.go: echfetch_export.go (CGoFetchSubscriptionEch) and
-# autoctl_export.go (CGoBalancerOverride, Auto's balancer override through the API inbound; CGoLineCounters, the stall
-# detector's counters through the same inbound, 3.1.1).
+# autoctl_export.go (CGoBalancerOverride, Auto's balancer override through the API inbound).
 # The build itself is upstream's own recipe (python3 build/main.py apple go), every slice it makes.
 # Needs a Mac with Xcode, Go and Python 3. Output: build/libxray-apple-cgo.zip, laid out like upstream's
 # release asset. The workflow libxray.yml runs this and publishes the zip; nobody needs to run it by hand.
@@ -19,12 +18,11 @@ for f in echfetch.go echfetch_darwin.go signature.go; do
   sed 's/^package libv2ray$/package main/' "echfetch/$f" > "$SRC/cgo_bridge/$f"
   grep -q '^package main$' "$SRC/cgo_bridge/$f" || { echo "$f: no package clause to rewrite"; exit 1; }
 done
-cp libxray/*.go "$SRC/cgo_bridge/"   # echfetch_export.go (CGoFetchSubscriptionEch), autoctl_export.go (CGoBalancerOverride, CGoLineCounters)
+cp libxray/*.go "$SRC/cgo_bridge/"   # echfetch_export.go (CGoFetchSubscriptionEch), autoctl_export.go (CGoBalancerOverride)
 (cd "$SRC" && go version && python3 build/main.py apple go)
 HEADER="$SRC/LibXray.xcframework/ios-arm64/Headers/libXray.h"
 grep -q 'CGoFetchSubscriptionEch' "$HEADER" || { echo "the built header does not export CGoFetchSubscriptionEch"; exit 1; }
 grep -q 'CGoInvoke' "$HEADER" || { echo "the built header does not export CGoInvoke"; exit 1; }
-grep -q 'CGoLineCounters' "$HEADER" || { echo "the built header does not export CGoLineCounters"; exit 1; }
 mkdir -p build/libxray-apple-cgo
 cp -R "$SRC/LibXray.xcframework" build/libxray-apple-cgo/
 (cd build && zip -qry libxray-apple-cgo.zip libxray-apple-cgo)
