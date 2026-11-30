@@ -5,7 +5,8 @@ import Foundation
 /// holds the balancer to the best, so a change of line moves new connections only and cuts nothing that is open. The
 /// numbers here are the policy's defaults; the service's header X-Etha-Auto ("round=180,failed=900,idle=600,
 /// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15,stallon=1") replaces any of them on the next
-/// fetch, so they change without a release.
+/// fetch, so they change without a release (an engine that is running takes them when it next starts — but `stallon` 0 and a
+/// longer `stall` at once: the stall detector reads the stored policy again before it acts).
 public struct AutoPolicy: Equatable, Codable {
     /// every line measured once in this long, one probe at a time (the trickle), while the tunnel is in use
     public var roundSec: Int = 180
@@ -75,8 +76,14 @@ public struct AutoPolicy: Equatable, Codable {
 
     public static let `default` = AutoPolicy()
     public static let stallMinUpBytes: Int64 = 2048
-    /// this much leaving between two samples, sample after sample: the far end is taking it (an upload of 16 kbit/s or more)
+    /// a hand-over of this much between two samples, with the buffers already full, is the line taking bytes
     public static let stallFlowBytes: Int64 = 2048
+    /// what the phone's own buffers between the core and the air are reckoned to hold at most
+    public static let stallBufferBytes: Int64 = 2 * 1024 * 1024
+    /// the slowest uplink reckoned with, bytes a second (128 kbit/s)
+    public static let stallDrainBps: Int64 = 16 * 1024
+    /// what was handed over this lately (seconds) may still be in those buffers, answered or not
+    public static let stallLately: Double = 10
 
     /// A traffic sample: the tunnel's packets up and down at a moment (the idle and warm clocks, the rate).
     public struct Sample: Equatable {
@@ -113,7 +120,8 @@ public struct AutoPolicy: Equatable, Codable {
 
     /// One reading of the tunnel's TCP payload counters (HevTunnel.payload; Android's TProxyService.payload): `up`, what the phone's
     /// apps have sent, handed to the core; `down`, what the core has handed back for them; `answered`, what `up` read when payload
-    /// last came back. `waiting` — what was sent since — is still without an answer. `at`: seconds on the engine's own clock.
+    /// last came back — or when the engine last forgave what waited (a verdict, a change of line, a search's end). `waiting` — what
+    /// was sent since — is still without an answer. `at`: seconds on the engine's own clock.
     public struct StallSample: Equatable {
         public let at: Double
         public let up: Int64
@@ -121,14 +129,28 @@ public struct AutoPolicy: Equatable, Codable {
         public let answered: Int64
         public init(at: Double, up: Int64, down: Int64, answered: Int64) { self.at = at; self.up = up; self.down = down; self.answered = answered }
         public var waiting: Int64 { max(0, up - answered) }
+        /// The same reading with nothing waiting: what the engine makes of its kept samples when it forgives.
+        public var forgiven: StallSample { StallSample(at: at, up: up, down: down, answered: up) }
     }
 
-    /// A stall (3.1.1): at least stallMinUpBytes have been waiting for an answer for stallSec, and not one byte has come back
-    /// since. Over the samples (oldest first): the newest one at least stallSec old already had that much waiting, nothing came
-    /// back between it and the newest — and it is no upload in flight: bytes that go on leaving second after second
-    /// (stallFlowBytes a sample) are being taken at the far end; onto a line that carries nothing the core's buffers fill in a
-    /// moment and the flow stops. A line the network has cut mid-flow and new connections that never come up both read as a
-    /// stall; a burst of requests after a quiet spell does not — its bytes have not waited. Never with the box's `stallon` 0.
+    /// A stall (3.1.1): bytes have waited for an answer for stallSec — and for as long again as the phone itself may need to send
+    /// them — and not one byte has come back. Over the samples (oldest first, a second apart):
+    ///
+    ///  - the run: the samples since anything last came back; nothing (much) waiting now is no stall;
+    ///  - what the phone may still hold in its own buffers: what waits, or what was handed over in the last ten seconds (an answer
+    ///    says the far end is there, not that the buffers are empty). The tunnel counts a byte when it hands it to the core, and
+    ///    between the core and the air sit socket buffers that take a whole photo, or the first megabytes of an upload, in a
+    ///    tenth of a second; the far end cannot answer what has not left the phone;
+    ///  - hand-over that goes on although more than the buffers can hold (stallBufferBytes) is already held is the line taking
+    ///    bytes: what waited before it has left the phone, and the run begins again there;
+    ///  - the first sample of the run with stallMinUpBytes waiting has had stallSec plus the time the phone needs to send what it
+    ///    holds NOW at the slowest uplink reckoned with (stallDrainBps), the buffers' size at most: then it is a stall.
+    ///
+    /// So: requests that go unanswered after a quiet spell — a line cut mid-flow, new connections that never come up — are a
+    /// stall stallSec and a fraction later; a photo or an upload gets the time its bytes need to leave; a burst after a quiet
+    /// spell is none (its bytes have not waited); a storm of retries does not hide a dead line (what waits only grows). What it
+    /// cannot tell: a far end that takes longer than that to answer while nothing else comes back; an upload on an uplink slower
+    /// than the one reckoned with; a download cut while nothing is sent. Never with the box's `stallon` 0.
     ///
     /// Until 3.1.0 the rule compared two samples stallSec apart — "bytes up and none down between them", whenever in that
     /// window the bytes had left — and read the tunnel's packet counters, which count the tunnel's own TCP answers: every ACK to
@@ -136,13 +158,22 @@ public struct AutoPolicy: Equatable, Codable {
     /// left the QUIC this config blocks to set it off. Its verifying pull found the line whole 99.3 % of 21,930 times (seven
     /// days to 2026-11-30) — twenty-two alarms a phone a day. (Android read its core's inbound counters: 44 of 44 whole.)
     public func stalled(_ samples: [StallSample], now: Double) -> Bool {
-        guard stallOn > 0, samples.count >= 2, let newest = samples.last else { return false }
-        guard let at = samples.lastIndex(where: { $0.at <= now - Double(stallSec) }), at != samples.count - 1 else { return false }
-        let base = samples[at]
-        if newest.down != base.down { return false }                          // something has come back since
-        if base.waiting < AutoPolicy.stallMinUpBytes { return false }         // too little had been waiting that long
-        for i in at..<(samples.count - 1) where samples[i + 1].up - samples[i].up < AutoPolicy.stallFlowBytes { return true }
-        return false                                                          // every sample since saw the bytes still leaving: an upload in flight
+        guard stallOn > 0, samples.count >= 2, let newest = samples.last, newest.waiting >= AutoPolicy.stallMinUpBytes else { return false }
+        let last = samples.count - 1
+        var start = last
+        while start > 0, samples[start - 1].down == newest.down { start -= 1 }
+        func held(_ i: Int) -> Int64 {
+            var k = i
+            while k > 0, samples[k - 1].at >= samples[i].at - AutoPolicy.stallLately { k -= 1 }
+            return max(samples[i].waiting, samples[i].up - samples[max(k - 1, 0)].up)
+        }
+        var first = start
+        if start < last {
+            for j in (start + 1)...last where samples[j].up - samples[j - 1].up >= AutoPolicy.stallFlowBytes && held(j - 1) >= AutoPolicy.stallBufferBytes { first = j }
+        }
+        guard let waitingSince = (first...last).first(where: { samples[$0].waiting >= AutoPolicy.stallMinUpBytes }) else { return false }
+        let drain = Double(min(held(last), AutoPolicy.stallBufferBytes)) / Double(AutoPolicy.stallDrainBps)
+        return now - samples[waitingSince].at >= Double(stallSec) + drain
     }
 
     /// The header's "key=value" list over base: unknown keys ignored, each value clamped to its range, a value that is

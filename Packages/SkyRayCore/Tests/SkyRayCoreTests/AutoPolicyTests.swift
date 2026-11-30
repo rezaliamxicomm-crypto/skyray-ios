@@ -41,82 +41,116 @@ final class AutoPolicyTests: XCTestCase {
         XCTAssertNil(p.target(current: "clean1", candidates: lines, pinned: false))
     }
 
-    /// Samples a second apart: each (up, down, answered) as the tunnel would give them.
-    private func run(_ s: [(Int64, Int64, Int64)]) -> [AutoPolicy.StallSample] {
-        s.enumerated().map { AutoPolicy.StallSample(at: 1000 + Double($0.offset), up: $0.element.0, down: $0.element.1, answered: $0.element.2) }
+    private typealias Row = (Int64, Int64, Int64)   // up, down, answered — as the tunnel would give them, a second apart
+    private func run(_ rows: [Row]) -> [AutoPolicy.StallSample] {
+        rows.enumerated().map { AutoPolicy.StallSample(at: 1000 + Double($0.offset), up: $0.element.0, down: $0.element.1, answered: $0.element.2) }
     }
-    private func now(_ s: [AutoPolicy.StallSample]) -> Double { s.last?.at ?? 0 }
+    private func stalled(_ rows: [Row], _ policy: AutoPolicy = AutoPolicy()) -> Bool {
+        let s = run(rows)
+        return policy.stalled(s, now: s.last?.at ?? 0)
+    }
+    private func times(_ n: Int, _ row: Row) -> [Row] { Array(repeating: row, count: n) }
+    private let quiet: Row = (5000, 9000, 5000)        // 5000 sent and answered
+    private let waiting: Row = (8000, 9000, 5000)      // 3000 more gone out, nothing back
 
     func testAStallIsBytesThatHaveWaitedTheWholeWindowForAnAnswer() {
-        // 5000 sent and answered; then 3000 more go out and nothing comes back (stallSec is 4)
-        let quiet: (Int64, Int64, Int64) = (5000, 9000, 5000)
-        let waiting: (Int64, Int64, Int64) = (8000, 9000, 5000)
-        let s = run([quiet, waiting, waiting, waiting, waiting, waiting])
-        XCTAssertTrue(p.stalled(s, now: now(s)))                               // they have waited four seconds
-        XCTAssertFalse(p.stalled(Array(s.dropLast()), now: now(s) - 1))        // three seconds: not yet
-        let answeredLate = run([quiet, waiting, waiting, waiting, waiting, (8000, 9001, 8000)])
-        XCTAssertFalse(p.stalled(answeredLate, now: now(answeredLate)))        // one byte back and the waiting is over
-        let little: (Int64, Int64, Int64) = (6500, 9000, 5000)
-        let t = run([quiet, little, little, little, little, little])
-        XCTAssertFalse(p.stalled(t, now: now(t)))                              // too little waiting
-        XCTAssertFalse(p.stalled(run([waiting]), now: 1000)); XCTAssertFalse(p.stalled([], now: 1000))
+        // stallSec is 4; 3 kB take the phone a fifth of a second more to send at the slowest uplink reckoned with
+        XCTAssertFalse(stalled([quiet] + times(5, waiting)))            // four seconds: not quite
+        XCTAssertTrue(stalled([quiet] + times(6, waiting)))
+        let answeredLate: Row = (8000, 9001, 8000)
+        XCTAssertFalse(stalled([quiet] + times(5, waiting) + [answeredLate]))     // one byte back and the waiting is over
+        let little: Row = (6500, 9000, 5000)
+        XCTAssertFalse(stalled([quiet] + times(12, little)))            // too little waiting, however long
+        XCTAssertFalse(stalled([waiting])); XCTAssertFalse(p.stalled([], now: 1000))
     }
 
     func testABurstAfterAQuietSpellIsNoStall() {
         // the fault of every version before: quiet for five seconds, then a tap sends 6000 bytes — the sample a moment later, before
         // the first byte back, read "6000 up and none down over the window"
-        let quiet: (Int64, Int64, Int64) = (5000, 9000, 5000)
-        let burst: (Int64, Int64, Int64) = (11000, 9000, 5000)
-        let s = run([quiet, quiet, quiet, quiet, quiet, burst])
-        XCTAssertFalse(p.stalled(s, now: now(s)))
-        let later = run([quiet, quiet, quiet, quiet, quiet, burst, burst, burst, burst])
-        XCTAssertFalse(p.stalled(later, now: now(later)))
-        let waited = run([quiet, quiet, quiet, quiet, quiet, burst, burst, burst, burst, burst])
-        XCTAssertTrue(p.stalled(waited, now: now(waited)))                     // …only when the burst itself has waited the window
+        let burst: Row = (11000, 9000, 5000)
+        XCTAssertFalse(stalled(times(5, quiet) + [burst]))
+        XCTAssertFalse(stalled(times(5, quiet) + times(5, burst)))
+        XCTAssertTrue(stalled(times(5, quiet) + times(6, burst)))       // …only when the burst itself has waited the window
     }
 
     func testARequestRightAfterTheLastByteBackCountsFromThatByte() {
         // the line dies; a request goes out a moment after the last byte came back, inside the same second: the tunnel says what
         // has gone out since that byte, so nothing depends on when the sample fell
-        let before: (Int64, Int64, Int64) = (5000, 9000, 4800)
-        let cut: (Int64, Int64, Int64) = (8200, 9300, 5000)
-        let s = run([before, cut, cut, cut, cut, cut])
-        XCTAssertEqual(s.last?.waiting, 3200)
-        XCTAssertTrue(p.stalled(s, now: now(s)))
+        let before: Row = (5000, 9000, 4800)
+        let cut: Row = (8200, 9300, 5000)
+        XCTAssertEqual(run([before, cut]).last?.waiting, 3200)
+        XCTAssertFalse(stalled([before] + times(5, cut)))
+        XCTAssertTrue(stalled([before] + times(6, cut)))
     }
 
-    func testAnUploadInFlightIsNoStallAndOneThatStopsIs() {
-        // an upload over a line that carries: 60 kB leave every second, the server says nothing until the end
-        let flyingRows: [(Int64, Int64, Int64)] = (0..<8).map { (Int64(5000 + $0 * 60_000), Int64(9000), Int64(5000)) }
-        let flying = run(flyingRows)
-        XCTAssertFalse(p.stalled(flying, now: now(flying)))
-        // the same upload onto a line that has died: the core's buffers take 400 kB at once, then nothing more leaves
-        let first: (Int64, Int64, Int64) = (5000, 9000, 5000)
-        let full: (Int64, Int64, Int64) = (405_000, 9000, 5000)
-        let stuck = run([first, full, full, full, full, full, full])
-        XCTAssertTrue(p.stalled(stuck, now: now(stuck)))
-        // a trickle of retries is no upload: 1 kB a second, nothing back
-        let knockingRows: [(Int64, Int64, Int64)] = (0..<9).map { (Int64(5000 + $0 * 1000), Int64(9000), Int64(5000)) }
-        let knocking = run(knockingRows)
-        XCTAssertTrue(p.stalled(knocking, now: now(knocking)))
+    func testWhatThePhoneStillHoldsGetsTheTimeItNeedsToLeave() {
+        // a photo of 300 kB: the phone's buffers take all of it in a tenth of a second, the far end has it seconds later. Measured so
+        // on a loopback probe (sender, relay, a sink at 50 kB/s): all handed over at once, delivered after 6.0 s
+        let photo: Row = (5000 + 307_200, 9000, 5000)
+        let answered: Row = (312_200, 9600, 312_200)
+        XCTAssertFalse(stalled([quiet] + times(7, photo)))                          // the rule of the round before alarmed here
+        XCTAssertFalse(stalled([quiet] + times(7, photo) + times(30, answered)))    // answered at seven seconds: nothing
+        XCTAssertFalse(stalled([quiet] + times(23, photo)))                         // 4 s and the 18.75 s its bytes need at 128 kbit/s
+        XCTAssertTrue(stalled([quiet] + times(24, photo)))                          // …a line that has died is found then
+        let stuck: Row = (405_000, 9000, 5000)                                      // 400 kB taken at once, then nothing leaves and nothing comes
+        XCTAssertFalse(stalled([quiet] + times(29, stuck))); XCTAssertTrue(stalled([quiet] + times(30, stuck)))
+    }
+
+    func testAnUploadInFlightIsNoStallHoweverLongItsFarEndSaysNothing() {
+        // paced by the wire, 60 kB a second, nothing back: what waits grows faster than the clock, and past what the buffers can hold
+        // every further hand-over is the line taking bytes
+        let flying: [Row] = (0..<61).map { (Int64(5000 + 60_000 * $0), Int64(9000), Int64(5000)) }
+        for n in 2...61 { XCTAssertFalse(stalled(Array(flying.prefix(n))), "at \(n) samples") }
+        // …then nothing more leaves and nothing comes: the buffers' two megabytes get their 128 s, and four more
+        XCTAssertFalse(stalled(flying + times(131, flying[60])))
+        XCTAssertTrue(stalled(flying + times(133, flying[60])))
+        // answers on the way (a window update every fourth second) clear the waiting, not the buffers: what was handed over
+        // in the last ten seconds still counts as held
+        var up: Int64 = 5000, down: Int64 = 9000, answered: Int64 = 5000
+        var withAnswers: [Row] = []
+        for i in 0..<60 {
+            up += 30_000
+            if i % 4 == 3 { down += 40; answered = up }
+            withAnswers.append((up, down, answered))
+        }
+        for n in 2...60 { XCTAssertFalse(stalled(Array(withAnswers.prefix(n))), "at \(n) samples") }
+    }
+
+    func testRetriesDoNotHideADeadLine() {
+        // knocks of 1 kB a second, nothing back: 2 kB wait from the third sample on
+        let knocks: [Row] = (0..<12).map { (Int64(5000 + 1000 * $0), Int64(9000), Int64(5000)) }
+        XCTAssertFalse(stalled(Array(knocks.prefix(8)))); XCTAssertTrue(stalled(Array(knocks.prefix(9))))
+        // a storm of 6 kB a second, which read as an upload to the rule of the round before for as long as it lasted
+        let storm: [Row] = (0..<40).map { (Int64(5000 + 6000 * $0), Int64(9000), Int64(5000)) }
+        XCTAssertFalse(stalled(Array(storm.prefix(8)))); XCTAssertTrue(stalled(Array(storm.prefix(9))))
+    }
+
+    func testACutAfterAnAnsweredPhotoIsFoundAsSoon() {
+        // the photo handed over and answered; twelve seconds after it went, 3 kB that the line never answers
+        let handed: Row = (312_200, 9000, 5000), answered: Row = (312_200, 9600, 312_200), asked: Row = (315_200, 9600, 312_200)
+        let rows = [quiet] + times(6, handed) + times(6, answered) + times(8, asked)
+        XCTAssertFalse(stalled(Array(rows.prefix(18)))); XCTAssertTrue(stalled(Array(rows.prefix(19))))   // the requests are the fourteenth sample
     }
 
     func testTheBoxCanQuietTheDetectorOfThisVersion() {
-        let quiet: (Int64, Int64, Int64) = (5000, 9000, 5000)
-        let waiting: (Int64, Int64, Int64) = (8000, 9000, 5000)
-        let s = run([quiet, waiting, waiting, waiting, waiting, waiting])
+        let rows = [quiet] + times(6, waiting)
         XCTAssertEqual(AutoPolicy.default.stallOn, 1)
-        XCTAssertTrue(AutoPolicy.default.stalled(s, now: now(s)))
-        XCTAssertFalse(AutoPolicy.parse("stallon=0").stalled(s, now: now(s)))
-        XCTAssertTrue(AutoPolicy.parse("stallon=1").stalled(s, now: now(s)))
+        XCTAssertTrue(stalled(rows, .default))
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=0")))
+        XCTAssertTrue(stalled(rows, AutoPolicy.parse("stallon=1")))
         XCTAssertEqual(AutoPolicy.parse("stallon=9").stallOn, 1); XCTAssertEqual(AutoPolicy.parse("stallon=-4").stallOn, 0)
         XCTAssertEqual(AutoPolicy.parse("stallon=x").stallOn, 1)
-        XCTAssertFalse(AutoPolicy.parse("stall=10").stalled(s, now: now(s)))   // the window follows the header's `stall`, as before
-        XCTAssertTrue(AutoPolicy.parse("stall=3").stalled(Array(s.dropLast()), now: now(s) - 1))
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stall=10")))     // the window follows the header's `stall`, as before
+        XCTAssertTrue(stalled([quiet] + times(5, waiting), AutoPolicy.parse("stall=3")))
+        XCTAssertFalse(stalled([quiet] + times(4, waiting), AutoPolicy.parse("stall=3")))
     }
 
-    func testAReadingTornBetweenTwoCountersNeverCountsBelowNothing() {
-        // the counters are read one after the other while the tunnel runs: `answered` may be a moment newer than `up`
+    func testWhatWaitedIsForgivenWhereTheEngineSaysSo() {
+        // a verdict, a change of line, a search's end: the engine marks everything sent so far as answered; the same bytes do not
+        // raise the alarm again
+        let forgiven = run([quiet] + times(6, waiting)).map { $0.forgiven }
+        XCTAssertFalse(p.stalled(forgiven, now: forgiven.last?.at ?? 0))
+        // a reading torn between two counters never counts below nothing
         XCTAssertEqual(AutoPolicy.StallSample(at: 0, up: 5000, down: 9000, answered: 5200).waiting, 0)
     }
 

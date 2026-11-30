@@ -114,6 +114,11 @@ final class AutoEngine {
     private var hint: Hint?
     private var samples: [AutoPolicy.Sample] = []
     private var stallSamples: [AutoPolicy.StallSample] = []        // 3.1.1: what the apps sent, what came back, what still waits (HevTunnel.payload)
+    // what the tunnel's TCP "sent" counter read when the engine last forgave what waited — a verdict, a change of line, a search's
+    // end, a start, a wake. The tunnel forgets waiting bytes only when payload comes back; the engine must, or the same bytes raise
+    // the alarm again after every rest. nil: the next reading is the mark.
+    private var stallFloor: Int64?
+    private var lastTcpUp: Int64 = 0
     private var rateSamples: [(at: Double, down: Int64)] = []
     private var passRateKbps: Int64 = 0
     private var lastTrafficAt: Double
@@ -170,6 +175,7 @@ final class AutoEngine {
     private static let stallFalseAlarmRest: Double = 60
     private static let stallAfterSwitch: Double = 20     // the detector rests this long after a start, a change of line, a search's end
     private static let sampleGap: Double = 3             // a tick this late was a held queue: the detector's samples begin again
+    private static let stallSamplesKept = 200            // the rule looks back `stall` s (60 at most) and the 128 s two megabytes need at the slowest uplink
     private static let networkSettle: Double = 5         // 15 until 2.1.0; Connect itself no longer counts as a change
     private static let startDelay: Double = 2            // the first probe after Connect waits for the tunnel to settle
     private static let earlyRetryWindow: Double = 10     // a first probe that fails within this gets one more try…
@@ -267,7 +273,8 @@ final class AutoEngine {
 
     func resume() {
         paused = false
-        samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll()
+        samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll(); stallFloor = nil
+        stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)   // 3.1.1: the first seconds awake are no measure — everything dials at once
         recentCurrent.removeAll()                              // the clock stood still while the phone slept: nothing of before is recent (2.1.3)
         if timerSuspended, let t = timer { t.resume(); timerSuspended = false }
         // the phone woke (2.1.1): the line in use is probed now, and the whole picture again when it is old — nothing ran meanwhile
@@ -301,7 +308,8 @@ final class AutoEngine {
         } else {
             health.forgive()
         }
-        samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll()
+        samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll(); stallFloor = nil
+        stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)   // 3.1.1: …and what the apps send in a network's first seconds is no measure
         recentCurrent.removeAll()                              // the chip's recent readings were the old network's (2.1.3)
         decision.firstSwitchDone = false
         let now = AutoEngine.mono()
@@ -374,14 +382,20 @@ final class AutoEngine {
                 if !pacing.search.confirmed || held { confirm(); return }
             }
         }
-        // judged at the newest sample's own time, and once more by the policy the last fetch brought: the box's `stallon` 0 (or a
-        // longer `stall`) reaches a tunnel that stays up
-        if !searching, now >= stallQuietUntil, let judgedAt = stallSamples.last?.at, policy.stalled(stallSamples, now: judgedAt),
-           AutoPolicy.parse(store.loadSnapshot()?.info.autoPolicy).stalled(stallSamples, now: judgedAt) {
-            stallQuietUntil = now + AutoEngine.stallProbeGap
-            log.warn("auto: bytes out and none back for \(policy.stallSec) s on \(name(current))")
-            failover(reason: "stall")
-            return
+        // the stall detector: judged at the newest sample's own time
+        if !searching, now >= stallQuietUntil, let judgedAt = stallSamples.last?.at, policy.stalled(stallSamples, now: judgedAt) {
+            // …and once more by the policy the last fetch brought, so that the box's word reaches a tunnel that stays up: `stallon` 0
+            // rests the detector a minute (the stored policy is not read every second), a longer `stall` is simply waited out
+            let live = AutoPolicy.parse(store.loadSnapshot()?.info.autoPolicy)
+            if live.stallOn <= 0 {
+                stallQuietUntil = now + AutoEngine.stallFalseAlarmRest
+            } else if live.stalled(stallSamples, now: judgedAt) {
+                forgiveStall()                     // what waited has been taken note of: whatever is found now, it is not judged again
+                stallQuietUntil = now + AutoEngine.stallProbeGap
+                log.warn("auto: bytes out and none back for \(live.stallSec) s on \(name(current))")
+                failover(reason: "stall")
+                return
+            }
         }
         let warm = now - lastTrafficAt < Double(policy.warmSec)
         let inUse = now - lastTrafficAt < Double(policy.idleSec)
@@ -405,6 +419,14 @@ final class AutoEngine {
         }
     }
 
+    /// What waits is forgiven (3.1.1): everything the apps have sent so far counts as answered, in the samples that are kept and in
+    /// every reading to come. The samples themselves stay — what was handed over lately may still sit in the phone's buffers, and
+    /// the rule reckons with that. Called where the engine has judged the line or taken another: the same bytes are not judged twice.
+    private func forgiveStall() {
+        stallFloor = lastTcpUp
+        stallSamples = stallSamples.map { $0.forgiven }
+    }
+
     /// How many lines the rotation can probe right now (the pace spreads the round over them).
     private func activeCount(_ due: (String) -> Bool) -> Int {
         lines.filter { due($0.id) && ($0.id != current || schedule.phase != .first) }.count
@@ -419,9 +441,11 @@ final class AutoEngine {
         // the stall detector's samples: the sessions' TCP payload, on the engine's own clock. Counters begun again (another tunnel
         // under this engine) or a tick that came late: nothing is read across it
         let p = payload()
-        if let last = stallSamples.last, p.up < last.up || p.down < last.down || now - last.at > AutoEngine.sampleGap { stallSamples.removeAll() }
-        stallSamples.append(AutoPolicy.StallSample(at: now, up: p.up, down: p.down, answered: p.answered))
-        if stallSamples.count > AutoEngine.samplesKept { stallSamples.removeFirst(stallSamples.count - AutoEngine.samplesKept) }
+        if let last = stallSamples.last, p.up < last.up || p.down < last.down || now - last.at > AutoEngine.sampleGap { stallSamples.removeAll(); stallFloor = nil }
+        if stallFloor == nil || p.up < (stallFloor ?? 0) { stallFloor = p.up }    // a start, a gap, a new tunnel: what waited before is not this engine's to judge
+        lastTcpUp = p.up
+        stallSamples.append(AutoPolicy.StallSample(at: now, up: p.up, down: p.down, answered: max(p.answered, stallFloor ?? 0)))
+        if stallSamples.count > AutoEngine.stallSamplesKept { stallSamples.removeFirst(stallSamples.count - AutoEngine.stallSamplesKept) }
         rateSamples.append((at: now, down: t.down))
         rateSamples.removeAll { now - $0.at > AutoEngine.rateWindow + AutoEngine.tick }
         if let base = rateSamples.first(where: { now - $0.at >= AutoEngine.rateWindow }) ?? rateSamples.first, now - base.at >= AutoEngine.rateWindow - 0.5 {
@@ -1118,7 +1142,7 @@ final class AutoEngine {
         passRateKbps = 0
         recentCurrent.removeAll()
         // 3.1.1: what is open stays on the line that was left, and may go on asking it in vain: that is no stall of this one
-        stallSamples.removeAll()
+        forgiveStall()
         stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)
         log.info("auto: new connections take \(l.remark) (\(reason))")
         onSwitch(l, reason)
@@ -1295,7 +1319,7 @@ final class AutoEngine {
             expired = false
             store.updateTunnelState { $0.expired = nil }
             log.info("auto: the link answers again: the subscription is back")
-            samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll()   // nothing was sampled meanwhile: no stall read across the gap
+            samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll(); stallFloor = nil   // nothing was sampled meanwhile: no stall read across the gap
             schedule.freshen(now: AutoEngine.mono(), order: order()); probesThisPass = 0
         }
         let before = hint
@@ -1419,7 +1443,7 @@ final class AutoEngine {
             }
         } else {
             // 3.1.1: what the apps asked in vain while no line answered still waits; the line that answers again is not judged by it
-            stallSamples.removeAll()
+            forgiveStall()
             stallQuietUntil = max(stallQuietUntil, now + AutoEngine.stallAfterSwitch)
             markSearching(false)
             confirmDue = false
