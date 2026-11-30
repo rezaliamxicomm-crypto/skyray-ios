@@ -4,7 +4,7 @@ import Foundation
 /// line of the subscription behind one balancer; the extension measures the lines through that core (AutoEngine) and
 /// holds the balancer to the best, so a change of line moves new connections only and cuts nothing that is open. The
 /// numbers here are the policy's defaults; the service's header X-Etha-Auto ("round=180,failed=900,idle=600,
-/// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15,stallon=1") replaces any of them on the next
+/// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15,stallon=1,stallrate=16") replaces any of them on the next
 /// fetch, so they change without a release (an engine that is running takes them when it next starts — but `stallon` 0 and a
 /// longer `stall` at once: the stall detector reads the stored policy again before it acts).
 public struct AutoPolicy: Equatable, Codable {
@@ -60,6 +60,10 @@ public struct AutoPolicy: Equatable, Codable {
     /// the stall detector (3.1.1): 1 on, 0 never fires. A key older versions do not know: the box can quiet this version's
     /// detector — the first to read the tunnel's own payload — without a release and without touching theirs.
     public var stallOn: Int = 1
+    /// the slowest uplink the stall detector reckons with, kB a second (3.1.1): what the phone still holds gets this long to leave
+    /// before its silence counts — 16 is 128 kbit/s. Lower: fewer alarms on slow uplinks, a dead line that was handed much is
+    /// found later; higher: the other way. Nobody has measured the fleet's uplinks: the box can move it.
+    public var stallRateKb: Int = 16
 
     public init() {}
     public init(roundSec: Int, failedRetrySec: Int, idleSec: Int, marginPct: Int, floorMs: Int, stallSec: Int,
@@ -80,10 +84,14 @@ public struct AutoPolicy: Equatable, Codable {
     public static let stallFlowBytes: Int64 = 2048
     /// what the phone's own buffers between the core and the air are reckoned to hold at most
     public static let stallBufferBytes: Int64 = 2 * 1024 * 1024
-    /// the slowest uplink reckoned with, bytes a second (128 kbit/s)
-    public static let stallDrainBps: Int64 = 16 * 1024
     /// what was handed over this lately (seconds) may still be in those buffers, answered or not
     public static let stallLately: Double = 10
+    /// the sampling's own second, not charged twice
+    public static let stallTick: Double = 1
+    /// the wait for what the phone holds is never longer than this (seconds), whatever the box's `stallrate`
+    public static let stallDrainMax: Double = 180
+    /// what the engine keeps: the longest `stall` (60 s), the longest wait, the look-back — held to that by a test
+    public static let stallSamples = 256
 
     /// A traffic sample: the tunnel's packets up and down at a moment (the idle and warm clocks, the rate).
     public struct Sample: Equatable {
@@ -144,11 +152,12 @@ public struct AutoPolicy: Equatable, Codable {
     ///  - hand-over that goes on although more than the buffers can hold (stallBufferBytes) is already held is the line taking
     ///    bytes: what waited before it has left the phone, and the run begins again there;
     ///  - the first sample of the run with stallMinUpBytes waiting has had stallSec plus the time the phone needs to send what it
-    ///    holds NOW at the slowest uplink reckoned with (stallDrainBps), the buffers' size at most: then it is a stall.
+    ///    holds NOW at the slowest uplink reckoned with (stallRateKb), the buffers' size at most: then it is a stall.
     ///
     /// So: requests that go unanswered after a quiet spell — a line cut mid-flow, new connections that never come up — are a
     /// stall stallSec and a fraction later; a photo or an upload gets the time its bytes need to leave; a burst after a quiet
-    /// spell is none (its bytes have not waited); a storm of retries does not hide a dead line (what waits only grows). What it
+    /// spell is none (its bytes have not waited); retries slower than that uplink do not hide a dead line (what waits only grows;
+    /// unanswered bytes handed over faster than it, or megabytes sent again and again, put the verdict off — the probes find it). What it
     /// cannot tell: a far end that takes longer than that to answer while nothing else comes back; an upload on an uplink slower
     /// than the one reckoned with; a download cut while nothing is sent. Never with the box's `stallon` 0.
     ///
@@ -172,7 +181,8 @@ public struct AutoPolicy: Equatable, Codable {
             for j in (start + 1)...last where samples[j].up - samples[j - 1].up >= AutoPolicy.stallFlowBytes && held(j - 1) >= AutoPolicy.stallBufferBytes { first = j }
         }
         guard let waitingSince = (first...last).first(where: { samples[$0].waiting >= AutoPolicy.stallMinUpBytes }) else { return false }
-        let drain = Double(min(held(last), AutoPolicy.stallBufferBytes)) / Double(AutoPolicy.stallDrainBps)
+        // …less the second the sampling itself costs (3 kB of requests are not made to wait a tick longer), three minutes at most
+        let drain = min(max(0, Double(min(held(last), AutoPolicy.stallBufferBytes)) / Double(stallRateKb * 1024) - AutoPolicy.stallTick), AutoPolicy.stallDrainMax)
         return now - samples[waitingSince].at >= Double(stallSec) + drain
     }
 
@@ -208,6 +218,7 @@ public struct AutoPolicy: Equatable, Codable {
             case "pullcap": p.pullCapPerHour = min(max(v, 0), 60)
             case "pullwin": p.pullWinSec = min(max(v, 5), 60)
             case "stallon": p.stallOn = min(max(v, 0), 1)
+            case "stallrate": p.stallRateKb = min(max(v, 4), 1024)
             default: break
             }
         }

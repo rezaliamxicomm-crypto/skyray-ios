@@ -54,9 +54,9 @@ final class AutoPolicyTests: XCTestCase {
     private let waiting: Row = (8000, 9000, 5000)      // 3000 more gone out, nothing back
 
     func testAStallIsBytesThatHaveWaitedTheWholeWindowForAnAnswer() {
-        // stallSec is 4; 3 kB take the phone a fifth of a second more to send at the slowest uplink reckoned with
-        XCTAssertFalse(stalled([quiet] + times(5, waiting)))            // four seconds: not quite
-        XCTAssertTrue(stalled([quiet] + times(6, waiting)))
+        // stallSec is 4; what 3 kB need to leave the phone is less than the sampling's own second, and is not charged
+        XCTAssertFalse(stalled([quiet] + times(4, waiting)))            // three seconds: not yet
+        XCTAssertTrue(stalled([quiet] + times(5, waiting)))
         let answeredLate: Row = (8000, 9001, 8000)
         XCTAssertFalse(stalled([quiet] + times(5, waiting) + [answeredLate]))     // one byte back and the waiting is over
         let little: Row = (6500, 9000, 5000)
@@ -69,8 +69,8 @@ final class AutoPolicyTests: XCTestCase {
         // the first byte back, read "6000 up and none down over the window"
         let burst: Row = (11000, 9000, 5000)
         XCTAssertFalse(stalled(times(5, quiet) + [burst]))
-        XCTAssertFalse(stalled(times(5, quiet) + times(5, burst)))
-        XCTAssertTrue(stalled(times(5, quiet) + times(6, burst)))       // …only when the burst itself has waited the window
+        XCTAssertFalse(stalled(times(5, quiet) + times(4, burst)))
+        XCTAssertTrue(stalled(times(5, quiet) + times(5, burst)))       // …only when the burst itself has waited the window
     }
 
     func testARequestRightAfterTheLastByteBackCountsFromThatByte() {
@@ -79,8 +79,8 @@ final class AutoPolicyTests: XCTestCase {
         let before: Row = (5000, 9000, 4800)
         let cut: Row = (8200, 9300, 5000)
         XCTAssertEqual(run([before, cut]).last?.waiting, 3200)
-        XCTAssertFalse(stalled([before] + times(5, cut)))
-        XCTAssertTrue(stalled([before] + times(6, cut)))
+        XCTAssertFalse(stalled([before] + times(4, cut)))
+        XCTAssertTrue(stalled([before] + times(5, cut)))
     }
 
     func testWhatThePhoneStillHoldsGetsTheTimeItNeedsToLeave() {
@@ -90,10 +90,10 @@ final class AutoPolicyTests: XCTestCase {
         let answered: Row = (312_200, 9600, 312_200)
         XCTAssertFalse(stalled([quiet] + times(7, photo)))                          // the rule of the round before alarmed here
         XCTAssertFalse(stalled([quiet] + times(7, photo) + times(30, answered)))    // answered at seven seconds: nothing
-        XCTAssertFalse(stalled([quiet] + times(23, photo)))                         // 4 s and the 18.75 s its bytes need at 128 kbit/s
-        XCTAssertTrue(stalled([quiet] + times(24, photo)))                          // …a line that has died is found then
+        XCTAssertFalse(stalled([quiet] + times(22, photo)))                         // 4 s and the 18.75 s its bytes need at 128 kbit/s, less the tick
+        XCTAssertTrue(stalled([quiet] + times(23, photo)))                          // …a line that has died is found then
         let stuck: Row = (405_000, 9000, 5000)                                      // 400 kB taken at once, then nothing leaves and nothing comes
-        XCTAssertFalse(stalled([quiet] + times(29, stuck))); XCTAssertTrue(stalled([quiet] + times(30, stuck)))
+        XCTAssertFalse(stalled([quiet] + times(28, stuck))); XCTAssertTrue(stalled([quiet] + times(29, stuck)))
     }
 
     func testAnUploadInFlightIsNoStallHoweverLongItsFarEndSaysNothing() {
@@ -101,9 +101,9 @@ final class AutoPolicyTests: XCTestCase {
         // every further hand-over is the line taking bytes
         let flying: [Row] = (0..<61).map { (Int64(5000 + 60_000 * $0), Int64(9000), Int64(5000)) }
         for n in 2...61 { XCTAssertFalse(stalled(Array(flying.prefix(n))), "at \(n) samples") }
-        // …then nothing more leaves and nothing comes: the buffers' two megabytes get their 128 s, and four more
-        XCTAssertFalse(stalled(flying + times(131, flying[60])))
-        XCTAssertTrue(stalled(flying + times(133, flying[60])))
+        // …then nothing more leaves and nothing comes: the buffers' two megabytes get their 128 s less the tick, and four more
+        XCTAssertFalse(stalled(flying + times(130, flying[60])))
+        XCTAssertTrue(stalled(flying + times(131, flying[60])))
         // answers on the way (a window update every fourth second) clear the waiting, not the buffers: what was handed over
         // in the last ten seconds still counts as held
         var up: Int64 = 5000, down: Int64 = 9000, answered: Int64 = 5000
@@ -117,23 +117,23 @@ final class AutoPolicyTests: XCTestCase {
     }
 
     func testRetriesDoNotHideADeadLine() {
-        // knocks of 1 kB a second, nothing back: 2 kB wait from the third sample on
+        // knocks of 1 kB a second, nothing back: 2 kB (2,048 B) wait from the fourth sample on
         let knocks: [Row] = (0..<12).map { (Int64(5000 + 1000 * $0), Int64(9000), Int64(5000)) }
-        XCTAssertFalse(stalled(Array(knocks.prefix(8)))); XCTAssertTrue(stalled(Array(knocks.prefix(9))))
+        XCTAssertFalse(stalled(Array(knocks.prefix(7)))); XCTAssertTrue(stalled(Array(knocks.prefix(8))))
         // a storm of 6 kB a second, which read as an upload to the rule of the round before for as long as it lasted
         let storm: [Row] = (0..<40).map { (Int64(5000 + 6000 * $0), Int64(9000), Int64(5000)) }
-        XCTAssertFalse(stalled(Array(storm.prefix(8)))); XCTAssertTrue(stalled(Array(storm.prefix(9))))
+        XCTAssertFalse(stalled(Array(storm.prefix(7)))); XCTAssertTrue(stalled(Array(storm.prefix(8))))
     }
 
     func testACutAfterAnAnsweredPhotoIsFoundAsSoon() {
         // the photo handed over and answered; twelve seconds after it went, 3 kB that the line never answers
         let handed: Row = (312_200, 9000, 5000), answered: Row = (312_200, 9600, 312_200), asked: Row = (315_200, 9600, 312_200)
         let rows = [quiet] + times(6, handed) + times(6, answered) + times(8, asked)
-        XCTAssertFalse(stalled(Array(rows.prefix(18)))); XCTAssertTrue(stalled(Array(rows.prefix(19))))   // the requests are the fourteenth sample
+        XCTAssertFalse(stalled(Array(rows.prefix(17)))); XCTAssertTrue(stalled(Array(rows.prefix(18))))   // the requests are the fourteenth sample
     }
 
     func testTheBoxCanQuietTheDetectorOfThisVersion() {
-        let rows = [quiet] + times(6, waiting)
+        let rows = [quiet] + times(5, waiting)
         XCTAssertEqual(AutoPolicy.default.stallOn, 1)
         XCTAssertTrue(stalled(rows, .default))
         XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=0")))
@@ -141,8 +141,27 @@ final class AutoPolicyTests: XCTestCase {
         XCTAssertEqual(AutoPolicy.parse("stallon=9").stallOn, 1); XCTAssertEqual(AutoPolicy.parse("stallon=-4").stallOn, 0)
         XCTAssertEqual(AutoPolicy.parse("stallon=x").stallOn, 1)
         XCTAssertFalse(stalled(rows, AutoPolicy.parse("stall=10")))     // the window follows the header's `stall`, as before
-        XCTAssertTrue(stalled([quiet] + times(5, waiting), AutoPolicy.parse("stall=3")))
-        XCTAssertFalse(stalled([quiet] + times(4, waiting), AutoPolicy.parse("stall=3")))
+        XCTAssertTrue(stalled([quiet] + times(4, waiting), AutoPolicy.parse("stall=3")))
+        XCTAssertFalse(stalled([quiet] + times(3, waiting), AutoPolicy.parse("stall=3")))
+    }
+
+    func testTheBoxCanMoveTheSlowestUplinkReckonedWith() {
+        // a 300 kB photo handed to a line that has died: found after 4 s and the time its bytes would need
+        let photo: Row = (5000 + 307_200, 9000, 5000)
+        XCTAssertEqual(AutoPolicy.default.stallRateKb, 16)
+        XCTAssertFalse(stalled([quiet] + times(22, photo))); XCTAssertTrue(stalled([quiet] + times(23, photo)))                  // 18.75 s at 16 kB/s
+        let faster = AutoPolicy.parse("stallrate=32")                                                                             // 9.4 s at 32 kB/s
+        XCTAssertFalse(stalled([quiet] + times(13, photo), faster)); XCTAssertTrue(stalled([quiet] + times(14, photo), faster))
+        let slower = AutoPolicy.parse("stallrate=8")                                                                              // 37.5 s at 8 kB/s
+        XCTAssertFalse(stalled([quiet] + times(41, photo), slower)); XCTAssertTrue(stalled([quiet] + times(42, photo), slower))
+        // …and whatever the box says, what the phone holds never gets more than three minutes: two megabytes at 4 kB/s would be nine
+        let twoMb: Row = (5000 + 2 * 1024 * 1024, 9000, 5000)
+        let slowest = AutoPolicy.parse("stallrate=4")
+        XCTAssertFalse(stalled([quiet] + times(184, twoMb), slowest)); XCTAssertTrue(stalled([quiet] + times(185, twoMb), slowest))
+        // the engine keeps enough samples for the longest wait there can be: the longest `stall`, the ceiling, the look-back
+        XCTAssertGreaterThanOrEqual(Double(AutoPolicy.stallSamples), 60 + AutoPolicy.stallDrainMax + AutoPolicy.stallLately + 2)
+        XCTAssertEqual(AutoPolicy.parse("stallrate=1").stallRateKb, 4); XCTAssertEqual(AutoPolicy.parse("stallrate=99999").stallRateKb, 1024)
+        XCTAssertEqual(AutoPolicy.parse("stallrate=x").stallRateKb, 16)
     }
 
     func testWhatWaitedIsForgivenWhereTheEngineSaysSo() {

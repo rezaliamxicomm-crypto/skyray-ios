@@ -175,7 +175,7 @@ final class AutoEngine {
     private static let stallFalseAlarmRest: Double = 60
     private static let stallAfterSwitch: Double = 20     // the detector rests this long after a start, a change of line, a search's end
     private static let sampleGap: Double = 3             // a tick this late was a held queue: the detector's samples begin again
-    private static let stallSamplesKept = 200            // the rule looks back `stall` s (60 at most) and the 128 s two megabytes need at the slowest uplink
+    private static let stallForgetGap: Double = 30       // …and one this late was a sleep: what waited before it is forgiven
     private static let networkSettle: Double = 5         // 15 until 2.1.0; Connect itself no longer counts as a change
     private static let startDelay: Double = 2            // the first probe after Connect waits for the tunnel to settle
     private static let earlyRetryWindow: Double = 10     // a first probe that fails within this gets one more try…
@@ -392,7 +392,7 @@ final class AutoEngine {
             } else if live.stalled(stallSamples, now: judgedAt) {
                 forgiveStall()                     // what waited has been taken note of: whatever is found now, it is not judged again
                 stallQuietUntil = now + AutoEngine.stallProbeGap
-                log.warn("auto: bytes out and none back for \(live.stallSec) s on \(name(current))")
+                log.warn("auto: bytes out and none back on \(name(current)) (they have waited \(live.stallSec) s and the time to send them)")
                 failover(reason: "stall")
                 return
             }
@@ -423,7 +423,11 @@ final class AutoEngine {
     /// every reading to come. The samples themselves stay — what was handed over lately may still sit in the phone's buffers, and
     /// the rule reckons with that. Called where the engine has judged the line or taken another: the same bytes are not judged twice.
     private func forgiveStall() {
-        stallFloor = lastTcpUp
+        // a fresh reading: what was handed over since the last tick is forgiven too — and before any tick (start() itself takes
+        // another line) the mark is the tunnel's counter as it stands, not nothing
+        let up = payload().up
+        if up < lastTcpUp { stallFloor = nil; stallSamples.removeAll(); return }    // the tunnel's counters begun again: the next reading is the mark
+        stallFloor = up; lastTcpUp = up
         stallSamples = stallSamples.map { $0.forgiven }
     }
 
@@ -441,11 +445,16 @@ final class AutoEngine {
         // the stall detector's samples: the sessions' TCP payload, on the engine's own clock. Counters begun again (another tunnel
         // under this engine) or a tick that came late: nothing is read across it
         let p = payload()
-        if let last = stallSamples.last, p.up < last.up || p.down < last.down || now - last.at > AutoEngine.sampleGap { stallSamples.removeAll(); stallFloor = nil }
+        if let last = stallSamples.last, p.up < last.up || p.down < last.down || now - last.at > AutoEngine.sampleGap {
+            // counters begun again, or a long gap: what waited before is not this moment's to judge. A tick merely held for a few
+            // seconds keeps the tunnel's mark: what waited then still waits
+            if p.up < last.up || p.down < last.down || now - last.at > AutoEngine.stallForgetGap { stallFloor = nil }
+            stallSamples.removeAll()
+        }
         if stallFloor == nil || p.up < (stallFloor ?? 0) { stallFloor = p.up }    // a start, a gap, a new tunnel: what waited before is not this engine's to judge
         lastTcpUp = p.up
         stallSamples.append(AutoPolicy.StallSample(at: now, up: p.up, down: p.down, answered: max(p.answered, stallFloor ?? 0)))
-        if stallSamples.count > AutoEngine.stallSamplesKept { stallSamples.removeFirst(stallSamples.count - AutoEngine.stallSamplesKept) }
+        if stallSamples.count > AutoPolicy.stallSamples { stallSamples.removeFirst(stallSamples.count - AutoPolicy.stallSamples) }
         rateSamples.append((at: now, down: t.down))
         rateSamples.removeAll { now - $0.at > AutoEngine.rateWindow + AutoEngine.tick }
         if let base = rateSamples.first(where: { now - $0.at >= AutoEngine.rateWindow }) ?? rateSamples.first, now - base.at >= AutoEngine.rateWindow - 0.5 {
