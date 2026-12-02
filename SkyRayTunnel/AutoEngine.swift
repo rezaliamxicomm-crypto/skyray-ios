@@ -83,10 +83,11 @@ import SkyRayXray
 ///         the line left is asked once more, alone, with the full window (judge): silent then, it failed — held, reported as
 ///         "failover", the quiet fetch; answering, it was a moment — nothing held, reported as "stall", no fetch. A line whose
 ///         own bytes stopped in a pull needs no second question; a proof the phone slept under asks none (nothing is held);
-///       · nothing answers is not yet "the lines failed": a search begins as before, but the line in use goes into its first
-///         report as a note, held as failed only when its bytes stopped (silent); the app is told of the search at once (its
-///         own fetches follow it) and the SCREEN once it has lasted searchShownAfter or the link has answered and no line has
-///         (TunnelState.searchSaid);
+///       · nothing answers is looked at twice, and is not yet "the lines failed": a sweep that finds no line holds its verdict
+///         and every line is asked once more secondLook on (hold); only then does a search begin. In it the line in use goes
+///         into the first report as a note, held as failed only when its bytes stopped (silent); the app is told of the search
+///         at once (its own fetches follow it) and the SCREEN once it has lasted searchShownAfter or the link has answered and
+///         no line has (TunnelState.searchSaid). A verdict held across a sleep or a change of network is dropped;
 ///       · other lines wait for a quiet moment: the provider no longer reloads on another set at once (PacketTunnelProvider.
 ///         linesArrived) — it hands them to this engine (linesWait), which asks for the reload (onTakeLines) at a quiet moment,
 ///         or in a search once the link has answered and no line of the set held does (confirm), or once the search has lasted
@@ -102,7 +103,9 @@ import SkyRayXray
 ///       · in a search the lines that wait are the rescue: they are left waiting only for a line of the set held that is proved
 ///         to carry (heldLineCarriesOrTakeNew) — a probe's answer is not that;
 ///       · after a wake the first probe waits wakeSettle: the radio wakes with the phone (the question 3.1.2 left open);
-///       · the stall alarm has a key of its own, `alarm` (AutoPolicy.alarmOn): the box holds `stallon` at 0 for 3.1.1 and 3.1.2.
+///       · the stall alarm has a key of its own, `alarm` (AutoPolicy.alarmOn), and ships OFF: the box turns it on for this version
+///         alone when it is to be tried (it holds `stallon` at 0 for 3.1.1 and 3.1.2). Everything above holds with it on or off —
+///         the failover is set off by a failed probe of the line in use as well, as in every version.
 ///
 /// Nobody picks a line by hand any more (2.0.0): the customer sees no line name, only the latency.
 /// All state lives on the provider's queue; the measurements themselves run off it and come back to it.
@@ -116,7 +119,7 @@ final class FetchPacing {
     var lastFailoverFetchAt: Double = -1_000_000
     var pullTimes: [Double] = []              // when the pulls of the last hour were made: the budget (2.1.2), not begun anew by a reload
     /// 4.0.0: when an engine whose search the screen had been told of was stopped (a reload on other lines): the engine that starts
-    /// on them and finds that they do not answer either goes on saying it — the same outage is not hidden again for ten seconds.
+    /// on them and finds that they do not answer either goes on saying it — the same outage is not hidden again.
     var saidLeftAt: Double = -1_000_000
 }
 
@@ -135,6 +138,9 @@ final class AutoEngine {
     private let log: RingLog
     private let lines: [Line]
     private let policy: AutoPolicy
+    // 4.0.0: the alarm ships off and the box turns it on. The tick asks the rule itself (armed), then the policy the last fetch
+    // brought: so the box's `alarm=1` reaches a tunnel that stays up, as its `stallon=0` reached 3.1.1's
+    private let stallRule: AutoPolicy
     private let apiPort: Int
     private let traffic: () -> (up: Int64, down: Int64)            // the tunnel's packets: the idle and warm clocks, the rate
     private let payload: () -> (up: Int64, down: Int64, answered: Int64)   // the sessions' TCP payload (3.1.1): the stall detector's
@@ -202,6 +208,11 @@ final class AutoEngine {
     // calls) — but the screen's grace and the rule for lines that wait ask how long nothing has answered NOW: on a network that
     // drops again and again (the metro) every gap is a new one, not only the first (the independent review's finding)
     private var searchEnteredAt: Double = 0
+    // 4.0.0 — nothing answers is looked at twice (AutoCalm.secondLook). When a sweep finds no line, nothing is called a search yet:
+    // the verdict is held, the tick asks every line once more three seconds on, and only when that finds nothing too does the
+    // search begin (its report, its call to the box, its word to the app and on the screen)
+    private var silentAt: Double = 0               // when a sweep found no line and held its verdict; 0: nothing is held
+    private var silentReason = ""                  // …and what had set that sweep off
     /// 4.0.0: the moment has come for the lines that wait — the provider reloads on them, and this engine is replaced by the reload.
     var onTakeLines: (() -> Void)?
     /// A measurement of many lines at once has ended (the sweep, the confirmation, the new lines): the provider reads the footprint.
@@ -267,6 +278,8 @@ final class AutoEngine {
          network: String, hint: Hint?, pacing: FetchPacing, traffic: @escaping () -> (up: Int64, down: Int64),
          payload: @escaping () -> (up: Int64, down: Int64, answered: Int64), onSwitch: @escaping (Line, String) -> Void) {
         self.queue = queue; self.store = store; self.log = log; self.lines = lines; self.policy = policy; self.apiPort = apiPort
+        var armed = policy; armed.alarmOn = 1
+        self.stallRule = armed
         self.pacing = pacing
         self.current = current; self.traffic = traffic; self.payload = payload; self.onSwitch = onSwitch
         self.network = network; self.hint = hint
@@ -352,6 +365,7 @@ final class AutoEngine {
         stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)   // 3.1.1: the first seconds awake are no measure — everything dials at once
         recentCurrent.removeAll()                              // the clock stood still while the phone slept: nothing of before is recent (2.1.3)
         quietSince = AutoEngine.mono()                         // 4.0.0: the watching begins again: no reload for other lines in a wake's first half minute
+        silentAt = 0                                           // 4.0.0: a verdict held from before the sleep says nothing of now — the probe after the wake stands in
         if timerSuspended, let t = timer { t.resume(); timerSuspended = false }
         // the phone woke (2.1.1): the line in use is probed now, and the whole picture again when it is old — nothing ran meanwhile
         guard schedule.nextProbeAt != nil else { return }
@@ -431,6 +445,7 @@ final class AutoEngine {
             health.forgive()
         }
         samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll(); stallFloor = nil
+        silentAt = 0                                           // 4.0.0: a verdict held on the old network is not looked at again on this one (the first pass runs)
         stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)   // 3.1.1: …and what the apps send in a network's first seconds is no measure
         recentCurrent.removeAll()                              // the chip's recent readings were the old network's (2.1.3)
         decision.firstSwitchDone = false
@@ -530,10 +545,20 @@ final class AutoEngine {
             takeLines(searching ? "no line has answered for \(Int(searchingFor(now))) s" : "nothing has moved for \(Int(now - quietSince)) s\(watched ? ", SkyRay on screen" : "")")
             return
         }
+        // 4.0.0 — nothing answers is looked at twice: the second look
+        if silentAt != 0 {
+            if searching {
+                silentAt = 0                                    // a search began by another road (the memory's): nothing is held
+            } else if now - silentAt >= AutoCalm.secondLook {
+                if let cur = line(current) { sweep(cur: cur, tried: [], reason: silentReason, second: true); return }
+                silentAt = 0
+            }
+        }
         // the stall detector: judged at the newest sample's own time
-        if !searching, now >= stallQuietUntil, let judgedAt = stallSamples.last?.at, policy.stalled(stallSamples, now: judgedAt) {
-            // …and once more by the policy the last fetch brought, so that the box's word reaches a tunnel that stays up: `alarm` 0
-            // rests the detector a minute (the stored policy is not read every second), a longer `stall` is simply waited out
+        if !searching, now >= stallQuietUntil, let judgedAt = stallSamples.last?.at, stallRule.stalled(stallSamples, now: judgedAt) {
+            // …and once more by the policy the last fetch brought, so that the box's word reaches a tunnel that stays up: without
+            // `alarm` 1 (the default is off since 4.0.0) the detector rests a minute (the stored policy is not read every second), a
+            // longer `stall` is simply waited out
             let live = AutoPolicy.parse(store.loadSnapshot()?.info.autoPolicy)
             if live.alarmOn <= 0 {
                 stallQuietUntil = now + AutoEngine.stallFalseAlarmRest
@@ -960,11 +985,15 @@ final class AutoEngine {
     ///   - the line in use answers in this longer window: after a stall it is pulled like in the failover — it stays when it
     ///     carries; otherwise it is left only for a FASTER line that is proved to carry first;
     ///   - it does not answer: the fastest line that does takes new connections, pulled after the move;
-    ///   - nothing answers on either target: Searching begins, the line in use named in its first report (silent: held as
-    ///     failed only when its own bytes stopped — 4.0.0). No failure of this measurement is held against a line or
+    ///   - nothing answers on either target: the first time, the verdict is held and every line is asked once more three seconds
+    ///     on (hold, the tick — 4.0.0); the second time Searching begins, the line in use named in its first report (silent:
+    ///     held as failed only when its own bytes stopped). No failure of this measurement is held against a line or
     ///     reported: nothing here says whether the lines or the phone's own network failed (confirm finds that out).
-    private func sweep(cur: Line, tried: [Line], reason: String) {
+    private func sweep(cur: Line, tried: [Line], reason: String, second: Bool = false) {
         guard !measuring, !stopped else { return }
+        // 4.0.0: a first look found nothing a moment ago and held its verdict — whatever sweeps now is the second look
+        let secondLook = second || silentAt != 0
+        silentAt = 0
         measuring = true
         let timeout = min(policy.probeTimeoutSec * 1000, AutoEngine.sweepTimeoutMs)
         let onFallback = schedule.fallback
@@ -980,7 +1009,7 @@ final class AutoEngine {
             self.measuring = false
             self.onMeasured?()
             if sleptUnder { return }                            // no sweep was made: nothing is built on it — the probe after the wake stands in
-            self.swept(cur: cur, control: control, all: all, out: out, fb: fb, timeout: timeout, reason: reason)
+            self.swept(cur: cur, control: control, all: all, out: out, fb: fb, timeout: timeout, reason: reason, second: secondLook)
         }
         measureOnce(all, concurrency: all.count, url: onFallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: timeout) { r in
             if let r = r { out = r } else { sleptUnder = true }
@@ -994,7 +1023,7 @@ final class AutoEngine {
         }
     }
 
-    private func swept(cur: Line, control: [Line], all: [Line], out: [String: Int64], fb: [String: Int64], timeout: Int, reason: String) {
+    private func swept(cur: Line, control: [Line], all: [Line], out: [String: Int64], fb: [String: Int64], timeout: Int, reason: String, second: Bool) {
         guard !stopped else { return }
         let why = "failover after \(reason)"
         if !out.values.contains(where: { $0 > 0 }), fb.values.contains(where: { $0 > 0 }) {
@@ -1008,6 +1037,7 @@ final class AutoEngine {
             let alive = control.filter { answers(fb, $0.id) }.sorted { (fb[$0.id] ?? Int64.max) < (fb[$1.id] ?? Int64.max) }
             moveToFirstThatCarries(cur: cur, answered: alive, why: why, curAlive: false) { [weak self] moved in
                 guard let self = self, !moved else { return }
+                if !second { self.hold(reason: reason, window: timeout); return }
                 self.silent(cur)
                 self.updateSearching(force: true, swept: true)
             }
@@ -1015,11 +1045,11 @@ final class AutoEngine {
         }
         record(out, which: all, condemn: false)                  // answers kept; a failure here is neither held against a line nor reported
         guard answers(out, cur.id) else {
-            sweptOn(cur: cur, all: all, out: out, curAlive: false, why: why, timeout: timeout, reason: reason)
+            sweptOn(cur: cur, all: all, out: out, curAlive: false, why: why, timeout: timeout, reason: reason, second: second)
             return
         }
         guard reason == "stall" else {
-            sweptOn(cur: cur, all: all, out: out, curAlive: true, why: why, timeout: timeout, reason: reason)
+            sweptOn(cur: cur, all: all, out: out, curAlive: true, why: why, timeout: timeout, reason: reason, second: second)
             return
         }
         pull(cur, why: "s") { [weak self] got in                 // as in the failover: a line that answers after a stall is believed only when it carries
@@ -1029,7 +1059,7 @@ final class AutoEngine {
             if let p = p, !p.carries {
                 self.pullFailedAt[cur.id] = AutoEngine.mono()
                 self.log.warn("auto: \(cur.remark) answers but carries nothing: the stall is real")
-                self.sweptOn(cur: cur, all: all, out: out, curAlive: false, why: why, timeout: timeout, reason: reason)
+                self.sweptOn(cur: cur, all: all, out: out, curAlive: false, why: why, timeout: timeout, reason: reason, second: second)
                 return
             }
             self.stay(cur, reason: reason, within: timeout)
@@ -1038,7 +1068,7 @@ final class AutoEngine {
     }
 
     /// The sweep's end, once it is known whether the line in use is alive.
-    private func sweptOn(cur: Line, all: [Line], out: [String: Int64], curAlive: Bool, why: String, timeout: Int, reason: String) {
+    private func sweptOn(cur: Line, all: [Line], out: [String: Int64], curAlive: Bool, why: String, timeout: Int, reason: String, second: Bool) {
         let alive = all.filter { $0.id != cur.id && answers(out, $0.id) }.sorted { (out[$0.id] ?? Int64.max) < (out[$1.id] ?? Int64.max) }
         if curAlive {
             let mine = out[cur.id] ?? Int64.max
@@ -1051,9 +1081,22 @@ final class AutoEngine {
         }
         moveToFirstThatCarries(cur: cur, answered: alive, why: why, curAlive: false) { [weak self] moved in
             guard let self = self, !moved else { return }
+            if !second { self.hold(reason: reason, window: timeout); return }
             self.silent(cur)
             self.updateSearching(force: true, swept: true)
         }
+    }
+
+    /// 4.0.0 — nothing answers is looked at twice. A sweep has found no line: the verdict is held, and the tick asks every line
+    /// once more AutoCalm.secondLook on. Until then nothing is a search: no report, no call to the box, no word to the app or on
+    /// the screen, nothing held against any line. In six searches of seven that began in the middle of use on Android 3.1.1 —
+    /// four of five on the iPhone — a probe of the phone reached the box before the box had even heard of the search, or within
+    /// two seconds after: the lines carried, and the round trip had only been slower than the window for a moment. A phone whose
+    /// lines are really gone calls the box six seconds later than it used to.
+    private func hold(reason: String, window ms: Int) {
+        silentAt = AutoEngine.mono()
+        silentReason = reason
+        log.info("auto: no line answered within \(ms) ms (\(reason)); every line once more in \(Int(AutoCalm.secondLook)) s before anything is called a search")
     }
 
     /// Our link has just ANSWERED while the engine is searching — so the phone's own network is alive at this moment — and the
@@ -1826,7 +1869,7 @@ final class AutoEngine {
             // `searchSaid`, what the screen says, once THIS search has lasted or is confirmed: most searches are the phone's own
             // network for a few seconds, and saying each of them made the app look as if it kept connecting and disconnecting.
             // A search the screen had been told of, whose engine was replaced by a reload on other lines a moment ago, and they do
-            // not answer either: the same outage — it is not hidden again for ten seconds (once: the next search is judged by itself)
+            // not answer either: the same outage — it is not hidden again (once: the next search is judged by itself)
             searchEnteredAt = now
             let carried = now - pacing.saidLeftAt <= AutoEngine.saidCarry
             if carried { pacing.saidLeftAt = -1_000_000 }

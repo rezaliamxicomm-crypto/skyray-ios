@@ -45,10 +45,14 @@ final class AutoPolicyTests: XCTestCase {
     private func run(_ rows: [Row]) -> [AutoPolicy.StallSample] {
         rows.enumerated().map { AutoPolicy.StallSample(at: 1000 + Double($0.offset), up: $0.element.0, down: $0.element.1, answered: $0.element.2) }
     }
-    private func stalled(_ rows: [Row], _ policy: AutoPolicy = AutoPolicy()) -> Bool {
+    /// The rule itself is tested with the alarm switched on — since 4.0.0 it ships off and the box turns it on; `armed` false asks the policy as it is.
+    private func stalled(_ rows: [Row], _ policy: AutoPolicy = AutoPolicy(), armed: Bool = true) -> Bool {
         let s = run(rows)
-        return policy.stalled(s, now: s.last?.at ?? 0)
+        var asked = policy
+        if armed { asked.alarmOn = 1 }
+        return asked.stalled(s, now: s.last?.at ?? 0)
     }
+    private var on: AutoPolicy { var armed = AutoPolicy(); armed.alarmOn = 1; return armed }
     private func times(_ n: Int, _ row: Row) -> [Row] { Array(repeating: row, count: n) }
     private let quiet: Row = (5000, 9000, 5000)        // 5000 sent and answered
     private let waiting: Row = (8000, 9000, 5000)      // 3000 more gone out, nothing back
@@ -61,7 +65,7 @@ final class AutoPolicyTests: XCTestCase {
         XCTAssertFalse(stalled([quiet] + times(5, waiting) + [answeredLate]))     // one byte back and the waiting is over
         let little: Row = (6500, 9000, 5000)
         XCTAssertFalse(stalled([quiet] + times(12, little)))            // too little waiting, however long
-        XCTAssertFalse(stalled([waiting])); XCTAssertFalse(p.stalled([], now: 1000))
+        XCTAssertFalse(stalled([waiting])); XCTAssertFalse(on.stalled([], now: 1000))
     }
 
     func testABurstAfterAQuietSpellIsNoStall() {
@@ -134,17 +138,21 @@ final class AutoPolicyTests: XCTestCase {
 
     func testTheBoxCanQuietTheDetectorOfThisVersion() {
         let rows = [quiet] + times(5, waiting)
-        XCTAssertEqual(AutoPolicy.default.alarmOn, 1)
-        XCTAssertTrue(stalled(rows, .default))
-        XCTAssertFalse(stalled(rows, AutoPolicy.parse("alarm=0")))
-        XCTAssertTrue(stalled(rows, AutoPolicy.parse("alarm=1")))
+        // 4.0.0: the alarm ships OFF and the box turns it on (`alarm=1`), for this version alone
+        XCTAssertEqual(AutoPolicy.default.alarmOn, 0)
+        XCTAssertTrue(stalled(rows))                                                            // the rows are a stall by the rule…
+        XCTAssertFalse(stalled(rows, .default, armed: false))                                   // …and the policy as it ships never fires
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("alarm=0"), armed: false))
+        XCTAssertTrue(stalled(rows, AutoPolicy.parse("alarm=1"), armed: false))
         XCTAssertEqual(AutoPolicy.parse("alarm=9").alarmOn, 1); XCTAssertEqual(AutoPolicy.parse("alarm=-4").alarmOn, 0)
-        XCTAssertEqual(AutoPolicy.parse("alarm=x").alarmOn, 1)
-        // 4.0.0: `stallon` is the key of 3.1.1 and 3.1.2, which the box holds at 0 (their alarm cost customers their line): this
-        // version does not read it — the row the box sends today leaves this version's alarm on, and `alarm` alone moves it
-        XCTAssertTrue(stalled(rows, AutoPolicy.parse("stallon=0")))
-        XCTAssertTrue(stalled(rows, AutoPolicy.parse("search=15,sfetch=60,stall=3,timeout=4,stallon=0")))
-        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=1,alarm=0")))
+        XCTAssertEqual(AutoPolicy.parse("alarm=x").alarmOn, 0)
+        // `stallon` is the key of 3.1.1 and 3.1.2, which the box holds at 0 (their alarm cost customers their line): this version
+        // does not read it — neither value of it moves this version's alarm, the row the box sends today leaves it off, and
+        // `alarm` alone turns it on
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=1"), armed: false))
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("search=15,sfetch=60,stall=3,timeout=4,stallon=0"), armed: false))
+        XCTAssertTrue(stalled(rows, AutoPolicy.parse("search=15,sfetch=60,stall=3,timeout=4,stallon=0,alarm=1"), armed: false))
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=1,alarm=0"), armed: false))
         XCTAssertFalse(stalled(rows, AutoPolicy.parse("stall=10")))     // the window follows the header's `stall`, as before
         XCTAssertTrue(stalled([quiet] + times(4, waiting), AutoPolicy.parse("stall=3")))
         XCTAssertFalse(stalled([quiet] + times(3, waiting), AutoPolicy.parse("stall=3")))
@@ -173,7 +181,7 @@ final class AutoPolicyTests: XCTestCase {
         // a verdict, a change of line, a search's end: the engine marks everything sent so far as answered; the same bytes do not
         // raise the alarm again
         let forgiven = run([quiet] + times(6, waiting)).map { $0.forgiven }
-        XCTAssertFalse(p.stalled(forgiven, now: forgiven.last?.at ?? 0))
+        XCTAssertFalse(on.stalled(forgiven, now: forgiven.last?.at ?? 0))
         // a reading torn between two counters never counts below nothing
         XCTAssertEqual(AutoPolicy.StallSample(at: 0, up: 5000, down: 9000, answered: 5200).waiting, 0)
     }

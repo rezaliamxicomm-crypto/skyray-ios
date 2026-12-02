@@ -73,11 +73,12 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
      "…, just left, answers its full window (… ms): a moment, nothing is held against it" or "…, just left, is silent
      through … ms while another line carries: it failed". After the first kind no fetch follows and the app shows
      nothing; after the second one quiet fetch may. Nothing you were doing stops at either.
-   - **A search is said once it lasts.** Walk into a lift, or switch airplane mode on for a few seconds and off again,
-     with the app on screen: the screen keeps saying Connected with its number. If the log holds "no line answers —
-     searching" for that moment, it holds "a line answers again" seconds later, and the screen never said Searching.
-     With airplane mode left on, the screen says "Searching for a line…" some ten seconds after the log's "no line
-     answers — searching", and Connected again soon after it is switched off.
+   - **Nothing answers is looked at twice, and a search is said once it lasts.** Walk into a lift, or switch airplane
+     mode on for a few seconds and off again, with the app on screen: the screen keeps saying Connected with its
+     number. For such a moment the log holds at most "no line answered within 3000 ms (…); every line once more in 3 s
+     before anything is called a search" — and then a line that stays or a move, not a search. With airplane mode left
+     on, the log holds that line, then "no line answers — searching", and the screen says "Searching for a line…" some
+     five seconds after that; Connected again soon after airplane mode is switched off.
    - **Other lines wait for a quiet moment — unless you asked.** With the phone on its charger (there it does not
      sleep), a video playing, and SkyRay last opened more than an hour ago: ask us to change this phone's lines on the
      server, then open SkyRay and touch nothing (opened after an hour it refetches by itself). The video goes on, and
@@ -90,11 +91,14 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
      Servers box still takes effect at once, too.
    - **Every gap is a new one.** In the metro, or with airplane mode switched on and off for a few seconds several
      times within two minutes: the screen does not say Searching at the second or third short gap either.
-   - **One answer is not a verdict.** After a line "bytes out and none back on …" the log now and then holds a second
-     question: "… answers within 3000 ms (stall): staying" — the line in use was silent for a second and a half, one
-     other line answered, and it was asked once more before anything moved. Nothing you were doing stops.
+   - **One answer is not a verdict** (only with the alarm switched on from the server, see below). After a line "bytes
+     out and none back on …" the log now and then holds a second question: "… answers within 3000 ms (stall): staying"
+     — the line in use was silent for a second and a half, one other line answered, and it was asked once more before
+     anything moved. Nothing you were doing stops.
    - **The rescue.** Should the log hold "… of the set held answers and carries nothing" (or "…, and nothing can prove
      that it carries") during a search, the next lines are "the tunnel is to reload on the lines the box sent" and the
      reload: note the minute for us — that is a line the network had soft-killed, and the box's new lines taken at once.
-   - **The alarm.** With the server's row as it stands (`stallon=0`) this version's stall alarm is on: a line that
-     answers but carries nothing is still left within seconds ("answers but carries nothing: the stall is real").
+   - **The alarm ships off.** With the server's row as it stands (`stallon=0`, no `alarm`) the log never says "bytes
+     out and none back on …": this version's stall alarm waits for the server's `alarm=1`, which reaches a tunnel that
+     stays up at its next fetch. Tell us before you test with it on; a failed probe of the line in use sets the failover
+     off either way, as in every version.

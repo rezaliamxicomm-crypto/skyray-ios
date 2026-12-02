@@ -97,6 +97,7 @@ final class AutoCalmTests: XCTestCase {
         XCTAssertEqual(AutoCalm.quietApply, 30)
         XCTAssertEqual(AutoCalm.quietAwake, 300)
         XCTAssertEqual(AutoCalm.pendingInSearch, 30)
-        XCTAssertEqual(AutoCalm.searchShownAfter, 10)
+        XCTAssertEqual(AutoCalm.searchShownAfter, 5)
+        XCTAssertEqual(AutoCalm.secondLook, 3)
     }
 }
