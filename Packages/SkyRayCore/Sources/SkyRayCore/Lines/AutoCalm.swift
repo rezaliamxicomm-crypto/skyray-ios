@@ -22,13 +22,22 @@ import Foundation
 ///    no line of the set held does, or the search has gone on (`applyNow`);
 ///  - **other lines wait for a quiet moment** — a fetch that brings another set no longer reloads the tunnel while bytes
 ///    move through it (`applyNow`): the set held goes on working, and the engine watches its lines as it always did.
+///    Quiet is half a minute without a byte with the screen off (five minutes with it on), by the engine's own watching.
+///    In a search the lines that wait are the rescue: they are left waiting only for a line of the set held that is
+///    PROVED to carry (a pull) — a line the network has soft-killed answers a probe and carries nothing;
+///  - **one answer is not a verdict** — after a stall alarm new connections leave the line in use at once only when
+///    two of the three backups answered (`othersClearlyAnswer`); with one, the line in use is asked once more, alone.
 ///    Another country, another account and another user id reload at once, as before: what is open must not stay where it
 ///    was opened, and an id the box has replaced is refused from that moment (LineReport.userIds).
 ///
 /// Seconds here, as everywhere in this package (the Android object counts milliseconds).
 public enum AutoCalm {
-    /// No byte through the tunnel for this long: nothing the customer is doing would be held up by a reload.
+    /// No byte through the tunnel for this long, with the screen off: nothing the customer is doing would be held up by a
+    /// reload. (The extension cannot see the screen: AutoEngine says what stands for it on an iPhone.)
     public static let quietApply: Double = 30
+
+    /// …and with the screen on, this long: a phone left lying awake. Thirty seconds of reading a page are not that.
+    public static let quietAwake: Double = 300
 
     /// A search this old takes the lines that wait, whether or not the link has answered since they came.
     public static let pendingInSearch: Double = 30
@@ -42,14 +51,23 @@ public enum AutoCalm {
     public static func moveTrigger(oldLineFailed: Bool) -> String { oldLineFailed ? "failover" : "stall" }
 
     /// Other lines have come from the box while the tunnel runs on the ones it started with: reload on them now?
-    /// `searchingFor`: how long the engine has been searching, nil when a line answers. `sinceTraffic`: how long ago a
-    /// byte last moved through the tunnel, either way. `confirmedNone`: the link has just answered and no line of the set
-    /// held did (the phone's own network is alive: it is the lines).
-    public static func applyNow(searchingFor: Double?, sinceTraffic: Double, confirmedNone: Bool) -> Bool {
+    /// `searchingFor`: how long the engine has been searching, nil when a line answers. `quietFor`: for how long the
+    /// engine has WATCHED the tunnel carry nothing, either way — its clock begins again at every byte and at every gap in
+    /// the watching (a phone that slept was quiet, but the moment it wakes is the moment somebody picks it up).
+    /// `screenOff`: the screen is off (false where nothing can say). `confirmedNone`: the link has just answered and no
+    /// line of the set held is proved to carry (the phone's own network is alive: it is the lines).
+    public static func applyNow(searchingFor: Double?, quietFor: Double, screenOff: Bool, confirmedNone: Bool) -> Bool {
         if confirmedNone { return true }
         if let searching = searchingFor { return searching >= pendingInSearch }
-        return sinceTraffic >= quietApply
+        return quietFor >= quietApply && (screenOff || quietFor >= quietAwake)
     }
+
+    /// The failover's short window, after a stall alarm: the line in use was silent and `answered` of `backups` other
+    /// lines answered. Is that clearly this line and not the phone's own network? Until 3.1.2 one answer was enough — a
+    /// race the line in use, which must answer by itself, loses to "any one of three" in every bad second of the phone's
+    /// radio. Two answers (every one, where there are fewer than two backups) are a network that works. With fewer the
+    /// line in use is asked once more, alone, before anything moves.
+    public static func othersClearlyAnswer(backups: Int, answered: Int) -> Bool { answered > 0 && answered >= min(2, backups) }
 
     /// Is a search said on the screen? `confirmed`: the link has answered in this search and no line did.
     public static func shown(searchingFor: Double, confirmed: Bool) -> Bool { confirmed || searchingFor >= searchShownAfter }

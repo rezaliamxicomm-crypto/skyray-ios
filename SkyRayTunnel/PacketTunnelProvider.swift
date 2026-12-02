@@ -474,6 +474,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
         }
         guard let since = storedDiffersSince else { return }
+        // 4.0.0: believed at its second saying. The look that finds the difference only notes it: a fetch caught between storing its
+        // lines and its flags (another country comes as the flag alone) is whole at the next look — fifteen seconds on, or the wake's
+        if Date().timeIntervalSince(since) < 2 { return }
         if appIsWatching, Date().timeIntervalSince(since) < 20 { return }
         storedDiffersSince = nil
         let cut = store.exitMoved
@@ -487,7 +490,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     /// reported as failed. Now only what cannot wait reloads here: another country (`cut` — what is open must not stay where it
     /// was opened), another account or another user id (the box may refuse the old id from that moment), or no engine to judge
     /// the moment. Other lines of the same account are handed to the engine (AutoEngine.linesWait), which asks for the reload
-    /// at a quiet moment (onTakeLines → takeWaitingLines). → true when the tunnel has reloaded here.
+    /// at a quiet moment (onTakeLines → takeWaitingLines): half a minute without a byte while SkyRay is not on screen — this
+    /// reload restarts Xray in place, so what is open runs on and nothing shows in the app the customer is in —, five minutes
+    /// with SkyRay on screen, never in a wake's first half minute; in a search, when no line of the set held is proved to
+    /// carry. → true when the tunnel has reloaded here.
     @discardableResult
     private func linesArrived(cut: Bool, from: String) -> Bool {
         guard !cut, let engine = engine, let running = runningFingerprint,

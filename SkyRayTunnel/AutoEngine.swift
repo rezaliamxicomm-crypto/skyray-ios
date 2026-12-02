@@ -88,9 +88,19 @@ import SkyRayXray
 ///         own fetches follow it) and the SCREEN once it has lasted searchShownAfter or the link has answered and no line has
 ///         (TunnelState.searchSaid);
 ///       · other lines wait for a quiet moment: the provider no longer reloads on another set at once (PacketTunnelProvider.
-///         linesArrived) — it hands them to this engine (linesWait), which asks for the reload (onTakeLines) after quietApply
-///         without a byte, or in a search once the link has answered and no line of the set held does (confirm), or once the
-///         search has lasted pendingInSearch. Another country, another account or another user id reloads at once, as before;
+///         linesArrived) — it hands them to this engine (linesWait), which asks for the reload (onTakeLines) at a quiet moment,
+///         or in a search once the link has answered and no line of the set held does (confirm), or once the search has lasted
+///         pendingInSearch. Another country, another account or another user id reloads at once, as before;
+///       · quiet is the engine's own watching (quietSince: begun again at every byte, at every wake and at every gap in the
+///         watching, so no reload is timed by a sleep or lands on the moment the phone is picked up). The extension cannot see
+///         the screen. What stands for "the screen is off" here: SkyRay itself is not on screen (no status asked for
+///         watchedFor) — then quietApply without a byte is enough, because a reload here restarts Xray in place: what is open
+///         runs on, nothing shows in the app the customer is in, and only SkyRay's own screen says "Connecting…". With SkyRay
+///         on screen: quietAwake;
+///       · one answer is not a verdict: after a stall alarm new connections leave the line in use at once only when two of the
+///         three backups answered; with one, the line in use is asked once more, alone (AutoCalm.othersClearlyAnswer);
+///       · in a search the lines that wait are the rescue: they are left waiting only for a line of the set held that is proved
+///         to carry (heldLineCarriesOrTakeNew) — a probe's answer is not that;
 ///       · after a wake the first probe waits wakeSettle: the radio wakes with the phone (the question 3.1.2 left open);
 ///       · the stall alarm has a key of its own, `alarm` (AutoPolicy.alarmOn): the box holds `stallon` at 0 for 3.1.1 and 3.1.2.
 ///
@@ -151,6 +161,12 @@ final class AutoEngine {
     private var rateSamples: [(at: Double, down: Int64)] = []
     private var passRateKbps: Int64 = 0
     private var lastTrafficAt: Double
+    // 4.0.0: since when the engine has WATCHED the tunnel carry nothing (AutoCalm.applyNow). Begun again at every byte, at every
+    // wake and at every gap in the watching — read from the wall clock, for this engine's own stands still while the phone
+    // sleeps: a phone that slept was quiet, but the moment it wakes is the moment somebody picks it up, and no reload for
+    // other lines is timed by the sleep
+    private var quietSince: Double = AutoEngine.mono()
+    private var lastWatchWall: TimeInterval = Date().timeIntervalSince1970
     private var wasInUse = true
     private var stallQuietUntil: Double = 0
     private var watchedAt: Double = -1_000
@@ -325,6 +341,7 @@ final class AutoEngine {
         samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll(); stallFloor = nil
         stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)   // 3.1.1: the first seconds awake are no measure — everything dials at once
         recentCurrent.removeAll()                              // the clock stood still while the phone slept: nothing of before is recent (2.1.3)
+        quietSince = AutoEngine.mono()                         // 4.0.0: the watching begins again: no reload for other lines in a wake's first half minute
         if timerSuspended, let t = timer { t.resume(); timerSuspended = false }
         // the phone woke (2.1.1): the line in use is probed now, and the whole picture again when it is old — nothing ran meanwhile
         guard schedule.nextProbeAt != nil else { return }
@@ -495,10 +512,12 @@ final class AutoEngine {
                 if held || linesPending { confirm(lookOnly: stale); return }
             }
         }
-        // 4.0.0: other lines wait until nothing would be held up by taking them — no byte for a while, or a search that has gone on
+        // 4.0.0: other lines wait until nothing would be held up by taking them — no byte for half a minute by the engine's own
+        // watching with SkyRay not on screen (what stands for "the screen is off" here: see the header), five minutes with it on
+        // screen — or a search that has gone on
         if linesPending, now - takeAskedAt >= AutoEngine.takeAskGap,
-           AutoCalm.applyNow(searchingFor: searching ? searchingFor(now) : nil, sinceTraffic: now - lastTrafficAt, confirmedNone: false) {
-            takeLines(searching ? "no line has answered for \(Int(searchingFor(now))) s" : "nothing has moved for \(Int(now - lastTrafficAt)) s")
+           AutoCalm.applyNow(searchingFor: searching ? searchingFor(now) : nil, quietFor: now - quietSince, screenOff: !watched, confirmedNone: false) {
+            takeLines(searching ? "no line has answered for \(Int(searchingFor(now))) s" : "nothing has moved for \(Int(now - quietSince)) s\(watched ? ", SkyRay on screen" : "")")
             return
         }
         // the stall detector: judged at the newest sample's own time
@@ -558,7 +577,12 @@ final class AutoEngine {
     /// The counters every tick: traffic (the idle and warm clocks, the stall detector) and the download rate window.
     private func sample(_ now: Double) {
         let t = traffic()
-        if let last = samples.last, t.up != last.up || t.down != last.down { lastTrafficAt = now }
+        // 4.0.0, the quiet clock: nothing was watched across a gap (the wall clock ran on while the engine did not — a sleep
+        // nobody announced, a held queue, a subscription that had ended), and a byte either way begins it again
+        let wallNow = AutoEngine.wall()
+        if wallNow - lastWatchWall > AutoEngine.sampleGap { quietSince = now }
+        lastWatchWall = wallNow
+        if let last = samples.last, t.up != last.up || t.down != last.down { lastTrafficAt = now; quietSince = now }
         samples.append(AutoPolicy.Sample(at: Date(), up: t.up, down: t.down))
         if samples.count > AutoEngine.samplesKept { samples.removeFirst(samples.count - AutoEngine.samplesKept) }
         // the stall detector's samples: the sessions' TCP payload, on the engine's own clock. Counters begun again (another tunnel
@@ -706,26 +730,54 @@ final class AutoEngine {
             guard !self.stopped else { return }
             guard let out = out else { return }                 // no measurement (3.1.2: the phone slept under it): no failover is built on it — the probe after the wake stands in
             self.record(out, which: which, condemn: false)      // a 1.5-s window: answers count, failures do not
+            let move: () -> Void = { [weak self] in self?.failoverMove(reason: reason, cur: cur, backups: backups, out: out) }
             if !currentFailed, self.answers(out, cur.id) {
-                // the line in use answers its HEAD; after a stall that is not the whole story (2.1.2): the pull is the second opinion,
-                // and only a pull that fails lets the failover go on
-                guard reason == "stall" else { self.stay(cur, reason: reason, within: self.policy.failoverMs); return }
-                self.pull(cur, why: "s") { [weak self] got in
+                self.curStays(cur, reason: reason, within: self.policy.failoverMs) { stays in if !stays { move() } }
+                return
+            }
+            // 4.0.0 — one answer is not a verdict. After a stall alarm the line in use was silent in the short window and fewer than
+            // two backups were heard: that is the race it loses in every bad second of the phone's own radio (it must answer by
+            // itself, "the backups" need only one of three). It is asked once more, alone, in the sweep's window, before anything
+            // moves; silent again, new connections go to the backup that answered — three seconds later than they used to, in the
+            // one case where they should
+            let heard = backups.filter { self.answers(out, $0.id) }.count
+            if reason == "stall", !currentFailed, !self.pullFailedNow(cur.id), heard > 0, !AutoCalm.othersClearlyAnswer(backups: backups.count, answered: heard) {
+                let window = min(self.policy.probeTimeoutSec * 1000, AutoEngine.sweepTimeoutMs)
+                self.measuring = true
+                self.measureOnce([cur], concurrency: 1, url: self.schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: window) { [weak self] again in
                     guard let self = self else { return }
-                    if got.sleptUnder { return }                         // 3.1.2: the proof was slept under — no verdict on the stall, and no minute's rest for the alarm
-                    let p = got.pull
-                    if let p = p, !p.carries {
-                        self.log.warn("auto: \(cur.remark) answers but carries nothing: the stall is real")
-                        self.pullFailedAt[cur.id] = AutoEngine.mono()
-                        self.failoverMove(reason: reason, cur: cur, backups: backups, out: out)
-                        return
-                    }
-                    self.stay(cur, reason: reason, within: self.policy.failoverMs)
-                    if p?.endLetter == "w" { self.slowEscape(reason: "slow under a stall") }   // it carries, slowly: a faster line may take over
+                    self.measuring = false
+                    guard !self.stopped else { return }
+                    guard let again = again else { return }     // no measurement (3.1.2: the phone slept under it): no failover is built on it — the probe after the wake stands in
+                    guard self.answers(again, cur.id) else { move(); return }
+                    self.record(again, which: [cur], condemn: false)
+                    self.curStays(cur, reason: reason, within: window) { stays in if !stays { move() } }
                 }
                 return
             }
-            self.failoverMove(reason: reason, cur: cur, backups: backups, out: out)
+            move()
+        }
+    }
+
+    /// The line in use has answered its HEAD within `ms`. After a stall that is not the whole story — a line the network has
+    /// soft-killed answers a HEAD and carries nothing (2.1.2): the pull is the second opinion. `completion(true)`: it stays, the
+    /// alarm rests a minute (and a line that carries slowly may be left for a faster one). `completion(false)`: it answers and
+    /// its bytes stopped — the stall is real, and the failover goes on. No word at all when the phone slept under the proof
+    /// (3.1.2): no verdict on the stall, and no minute's rest for the alarm.
+    private func curStays(_ cur: Line, reason: String, within ms: Int, completion: @escaping (Bool) -> Void) {
+        guard reason == "stall" else { stay(cur, reason: reason, within: ms); completion(true); return }
+        pull(cur, why: "s") { [weak self] got in
+            guard let self = self else { return }
+            if got.sleptUnder { return }
+            if let p = got.pull, !p.carries {
+                self.log.warn("auto: \(cur.remark) answers but carries nothing: the stall is real")
+                self.pullFailedAt[cur.id] = AutoEngine.mono()
+                completion(false)
+                return
+            }
+            self.stay(cur, reason: reason, within: ms)
+            if got.pull?.endLetter == "w" { self.slowEscape(reason: "slow under a stall") }   // it carries, slowly: a faster line may take over
+            completion(true)
         }
     }
 
@@ -868,6 +920,9 @@ final class AutoEngine {
     /// `failed` its full window (4.0.0) — the app's notice and the quiet fetch. A line that only had a moment is no news: the
     /// report says "stall", under which the box counts no failure, and nothing is fetched.
     private func failoverDone(failed: Bool) {
+        // the line left was whole: whatever raised the alarm was not it, and the line taken is not asked the same question twenty
+        // seconds on — the alarm rests as long as it does when the line in use answers (no hopping between whole lines through a bad minute)
+        if !failed { stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallFalseAlarmRest) }
         decision.moved(now: AutoEngine.mono())
         report(trigger: AutoCalm.moveTrigger(oldLineFailed: failed), switched: true)
         if failed { store.updateTunnelState { $0.failoverAt = Date() } }
@@ -1052,17 +1107,21 @@ final class AutoEngine {
         }
         if let best = among.filter({ answers(seen, $0.id) }).min(by: { (seen[$0.id] ?? Int64.max) < (seen[$1.id] ?? Int64.max) }) {
             record(seen, which: among, condemn: false)
-            if best.id != current, switchTo(id: best.id, reason: "a line answers again") {
-                decision.moved(now: AutoEngine.mono())
-                movedWhileSearching = true
+            let end: () -> Void = { [weak self] in
+                guard let self = self, !self.stopped, self.searching else { return }
+                if best.id != self.current, self.switchTo(id: best.id, reason: "a line answers again") {
+                    self.decision.moved(now: AutoEngine.mono())
+                    self.movedWhileSearching = true
+                }
+                self.updateSearching()                           // the search is over: forgiven, reported
             }
-            updateSearching()                                    // the search is over: forgiven, reported
+            // 4.0.0: with other lines waiting the rescue waits only for a line proved to carry (heldLineCarriesOrTakeNew)
+            if linesPending { heldLineCarriesOrTakeNew(best) { carries in if carries { end() } } } else { end() }
             return
         }
         // 4.0.0: the link answers, no line of the set held does, and the box has already sent others: they are taken now — the
         // phone's own network is alive, so it is the lines
-        let now = AutoEngine.mono()
-        if linesPending, !lookOnly, AutoCalm.applyNow(searchingFor: searchingFor(now), sinceTraffic: now - lastTrafficAt, confirmedNone: true) {
+        if linesPending, !lookOnly, AutoCalm.applyNow(searchingFor: searchingFor(AutoEngine.mono()), quietFor: 0, screenOff: false, confirmedNone: true) {
             takeLines("the link answers and none of the \(all.count) lines held does")
             return
         }
@@ -1219,17 +1278,48 @@ final class AutoEngine {
         record(out, which: which, condemn: false)               // while searching no failure is held against a line
         schedule.searchStep(now: AutoEngine.mono(), count: which.count, policy: policy, slow: hint?.outage ?? false)
         if searchSteps % 30 == 0 { refreshHint() }
-        let found = which.first(where: { answers(out, $0.id) })
-        if let found = found, found.id != current {
-            switchTo(id: found.id, reason: "a line answers again")
-            decision.moved(now: AutoEngine.mono())
-            movedWhileSearching = true
+        guard let found = which.first(where: { answers(out, $0.id) }) else { return }
+        let end: () -> Void = { [weak self] in
+            guard let self = self, !self.stopped, self.searching else { return }
+            if found.id != self.current {
+                self.switchTo(id: found.id, reason: "a line answers again")
+                self.decision.moved(now: AutoEngine.mono())
+                self.movedWhileSearching = true
+            }
+            // The search ends when a line ANSWERS — not when the memory stops saying "every line is out". No failure is held against a
+            // line while searching, nor by the measurement of every line that began the search, so that question is answered "no" at
+            // the first step: until 3.1.0 a search that began after a failover was given up some eight seconds later, on a dead line,
+            // and with it everything a search does stopped (the independent audit's second look, on Android: the same code here).
+            self.updateSearching()
         }
-        // The search ends when a line ANSWERS — not when the memory stops saying "every line is out". No failure is held against a
-        // line while searching, nor by the measurement of every line that began the search, so that question is answered "no" at
-        // the first step: until 3.1.0 a search that began after a failover was given up some eight seconds later, on a dead line,
-        // and with it everything a search does stopped (the independent audit's second look, on Android: the same code here).
-        if found != nil { updateSearching() }
+        // 4.0.0: with other lines waiting the rescue waits only for a line proved to carry (heldLineCarriesOrTakeNew)
+        if linesPending { heldLineCarriesOrTakeNew(found) { carries in if carries { end() } } } else { end() }
+    }
+
+    /// 4.0.0 — in a search, with other lines waiting (the box's rescue), a line of the set held has answered a probe. That is not
+    /// enough to leave the rescue waiting: a line the network has soft-killed answers a HEAD and carries nothing (2.1.2), and the
+    /// search would end on it again and again while the customer's apps ask in vain. The line is pulled. `completion(true)`: it
+    /// carries — the search may end on it, and the lines wait for a quiet moment. `completion(false)`: it carries nothing, or no
+    /// pull is to be had (the hour's budget, the fallback target) — the provider has been asked for the lines the box sent
+    /// (takeLines), and the caller is done; or the phone slept under the pull (3.1.2) — nothing is known: the search goes on,
+    /// and the lines go on waiting for its next step.
+    private func heldLineCarriesOrTakeNew(_ line: Line, completion: @escaping (Bool) -> Void) {
+        pull(line, why: "w") { [weak self] got in
+            guard let self = self, !self.stopped else { return }
+            switch got {
+            case .made(let p) where p.carries:
+                completion(true)
+            case .made:
+                self.condemn(line.id); self.pullFailedAt[line.id] = AutoEngine.mono()
+                self.takeLines("\(line.remark) of the set held answers and carries nothing")
+                completion(false)
+            case .notMade:
+                self.takeLines("\(line.remark) of the set held answers, and nothing can prove that it carries")
+                completion(false)
+            case .slept:
+                completion(false)
+            }
+        }
     }
 
     // MARK: measuring

@@ -14,27 +14,50 @@ final class AutoCalmTests: XCTestCase {
 
     func testOtherLinesWaitWhileBytesMove() {
         // a line answers, the customer is using the phone: the lines wait
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, sinceTraffic: 0, confirmedNone: false))
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, sinceTraffic: 5, confirmedNone: false))
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, sinceTraffic: AutoCalm.quietApply - 0.001, confirmedNone: false))
-        // nothing has moved for the quiet window: now
-        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, sinceTraffic: AutoCalm.quietApply, confirmedNone: false))
-        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, sinceTraffic: 3600, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, quietFor: 0, screenOff: false, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, quietFor: 5, screenOff: true, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, quietFor: AutoCalm.quietApply - 0.001, screenOff: true, confirmedNone: false))
+        // the screen is off and nothing has moved for the quiet window: now
+        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, quietFor: AutoCalm.quietApply, screenOff: true, confirmedNone: false))
+        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, quietFor: 3600, screenOff: true, confirmedNone: false))
+    }
+
+    func testWithTheScreenOnHalfAMinuteOfReadingIsNotAQuietMoment() {
+        // somebody reads a page: no byte for half a minute, the screen on
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, quietFor: AutoCalm.quietApply, screenOff: false, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, quietFor: 120, screenOff: false, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: nil, quietFor: AutoCalm.quietAwake - 0.001, screenOff: false, confirmedNone: false))
+        // a phone left lying awake: five minutes without a byte
+        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, quietFor: AutoCalm.quietAwake, screenOff: false, confirmedNone: false))
     }
 
     func testASearchTakesTheLinesOnlyWhenTheLinkAnsweredOrItHasLasted() {
         // a search that has just begun: a lift is over in seconds, and what is open would survive it
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: 0, sinceTraffic: 0, confirmedNone: false))
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: 9, sinceTraffic: 0, confirmedNone: false))
-        // apps that ask a dead line in vain are traffic: the quiet window is not what a search waits for
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: 9, sinceTraffic: 3600, confirmedNone: false))
-        XCTAssertFalse(AutoCalm.applyNow(searchingFor: AutoCalm.pendingInSearch - 0.001, sinceTraffic: 3600, confirmedNone: false))
-        // the link has answered and no line of the set held did: it is the lines
-        XCTAssertTrue(AutoCalm.applyNow(searchingFor: 2, sinceTraffic: 0, confirmedNone: true))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: 0, quietFor: 0, screenOff: false, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: 9, quietFor: 0, screenOff: true, confirmedNone: false))
+        // apps that ask a dead line in vain are traffic, and a search is no quiet moment: neither the quiet window nor the screen decides
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: 9, quietFor: 3600, screenOff: true, confirmedNone: false))
+        XCTAssertFalse(AutoCalm.applyNow(searchingFor: AutoCalm.pendingInSearch - 0.001, quietFor: 3600, screenOff: true, confirmedNone: false))
+        // the link has answered and no line of the set held is proved to carry: it is the lines
+        XCTAssertTrue(AutoCalm.applyNow(searchingFor: 2, quietFor: 0, screenOff: false, confirmedNone: true))
         // …or the search has gone on
-        XCTAssertTrue(AutoCalm.applyNow(searchingFor: AutoCalm.pendingInSearch, sinceTraffic: 0, confirmedNone: false))
+        XCTAssertTrue(AutoCalm.applyNow(searchingFor: AutoCalm.pendingInSearch, quietFor: 0, screenOff: false, confirmedNone: false))
         // a confirmation is its own word, searching or not (the caller asks it only while searching)
-        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, sinceTraffic: 0, confirmedNone: true))
+        XCTAssertTrue(AutoCalm.applyNow(searchingFor: nil, quietFor: 0, screenOff: false, confirmedNone: true))
+    }
+
+    func testOneAnswerInTheShortWindowIsNotAVerdict() {
+        // three backups (the usual): one answer beside a silent line in use is the race the line in use loses in a bad second of the radio
+        XCTAssertFalse(AutoCalm.othersClearlyAnswer(backups: 3, answered: 0))
+        XCTAssertFalse(AutoCalm.othersClearlyAnswer(backups: 3, answered: 1))
+        XCTAssertTrue(AutoCalm.othersClearlyAnswer(backups: 3, answered: 2))
+        XCTAssertTrue(AutoCalm.othersClearlyAnswer(backups: 3, answered: 3))
+        // two backups: both; one backup (a subscription of two lines): that one
+        XCTAssertFalse(AutoCalm.othersClearlyAnswer(backups: 2, answered: 1))
+        XCTAssertTrue(AutoCalm.othersClearlyAnswer(backups: 2, answered: 2))
+        XCTAssertTrue(AutoCalm.othersClearlyAnswer(backups: 1, answered: 1))
+        XCTAssertFalse(AutoCalm.othersClearlyAnswer(backups: 1, answered: 0))
+        XCTAssertFalse(AutoCalm.othersClearlyAnswer(backups: 0, answered: 0))
     }
 
     func testASearchIsSaidOnTheScreenOnceItLastsOrIsConfirmed() {
@@ -72,6 +95,7 @@ final class AutoCalmTests: XCTestCase {
 
     func testTheWindowsAreWhatTheNotesSay() {
         XCTAssertEqual(AutoCalm.quietApply, 30)
+        XCTAssertEqual(AutoCalm.quietAwake, 300)
         XCTAssertEqual(AutoCalm.pendingInSearch, 30)
         XCTAssertEqual(AutoCalm.searchShownAfter, 10)
     }

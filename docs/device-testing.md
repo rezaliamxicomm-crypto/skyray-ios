@@ -73,14 +73,23 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
      "…, just left, answers its full window (… ms): a moment, nothing is held against it" or "…, just left, is silent
      through … ms while another line carries: it failed". After the first kind no fetch follows and the app shows
      nothing; after the second one quiet fetch may. Nothing you were doing stops at either.
-   - **A search is said once it lasts.** Walk into a lift, or switch airplane mode on for five seconds and off again,
-     with the app on screen: the screen keeps saying Connected with its number, and the log holds "no line answers —
-     searching" and, seconds later, "a line answers again". With airplane mode on for twenty seconds the screen says
-     "Searching for a line…" from about the tenth second and Connected again after it is switched off.
-   - **Other lines wait for a quiet moment.** Ask us to change this phone's lines on the server while a video plays,
-     then open SkyRay and tap Refetch: the video goes on, and the log says "the box sent other lines of the
-     same account: they wait for a quiet moment". Stop the video and leave the phone alone for a minute, screen on: the
-     log says "the tunnel is to reload on the lines the box sent (nothing has moved for … s)" and "reload: xray
-     restarted on … lines". A change of country in the Servers box still takes effect at once, as before.
+   - **A search is said once it lasts.** Walk into a lift, or switch airplane mode on for a few seconds and off again,
+     with the app on screen: the screen keeps saying Connected with its number. If the log holds "no line answers —
+     searching" for that moment, it holds "a line answers again" seconds later, and the screen never said Searching.
+     With airplane mode left on, the screen says "Searching for a line…" some ten seconds after the log's "no line
+     answers — searching", and Connected again soon after it is switched off.
+   - **Other lines wait for a quiet moment.** With the phone on its charger (there it does not sleep): ask us to change
+     this phone's lines on the server while a video plays, then open SkyRay and tap Refetch: the video goes on, and the
+     log says "the box sent other lines of the same account: they wait for a quiet moment". Leave SkyRay (it must not be
+     on screen), stop the video and leave the phone untouched for a minute: the log, read afterwards, says "the tunnel
+     is to reload on the lines the box sent (nothing has moved for … s)" and "reload: xray restarted on … lines" — never
+     in the first half minute after the phone woke. With SkyRay itself kept on screen the same takes five minutes. A
+     change of country in the Servers box still takes effect at once, as before.
+   - **One answer is not a verdict.** After a line "bytes out and none back on …" the log now and then holds a second
+     question: "… answers within 3000 ms (stall): staying" — the line in use was silent for a second and a half, one
+     other line answered, and it was asked once more before anything moved. Nothing you were doing stops.
+   - **The rescue.** Should the log hold "… of the set held answers and carries nothing" (or "…, and nothing can prove
+     that it carries") during a search, the next lines are "the tunnel is to reload on the lines the box sent" and the
+     reload: note the minute for us — that is a line the network had soft-killed, and the box's new lines taken at once.
    - **The alarm.** With the server's row as it stands (`stallon=0`) this version's stall alarm is on: a line that
      answers but carries nothing is still left within seconds ("answers but carries nothing: the stall is real").
