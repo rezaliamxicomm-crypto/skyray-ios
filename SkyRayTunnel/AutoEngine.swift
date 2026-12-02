@@ -115,6 +115,9 @@ final class FetchPacing {
     var lastSearchFetchAt: Double = -1_000_000
     var lastFailoverFetchAt: Double = -1_000_000
     var pullTimes: [Double] = []              // when the pulls of the last hour were made: the budget (2.1.2), not begun anew by a reload
+    /// 4.0.0: when an engine whose search the screen had been told of was stopped (a reload on other lines): the engine that starts
+    /// on them and finds that they do not answer either goes on saying it — the same outage is not hidden again for ten seconds.
+    var saidLeftAt: Double = -1_000_000
 }
 
 final class AutoEngine {
@@ -194,6 +197,11 @@ final class AutoEngine {
     private var linesPending = false               // 4.0.0: other lines have come and the tunnel still runs on the ones it started with — they wait for a quiet moment (AutoCalm.applyNow)
     private var takeAskedAt: Double = -1_000_000   // …and when the provider was last asked to reload on them (it cannot while a fetch of its own is out)
     private var searchSaid = false                 // 4.0.0: the screen has been told of this search (AutoCalm.shown; TunnelState.searchSaid)
+    // 4.0.0: when THIS search was entered, on the engine's clock. The ten-minute gate counts from the search's first beginning
+    // (AutoSchedule.searchingSince: a search resumed within two minutes of the last one's end is the same search to the box's
+    // calls) — but the screen's grace and the rule for lines that wait ask how long nothing has answered NOW: on a network that
+    // drops again and again (the metro) every gap is a new one, not only the first (the independent review's finding)
+    private var searchEnteredAt: Double = 0
     /// 4.0.0: the moment has come for the lines that wait — the provider reloads on them, and this engine is replaced by the reload.
     var onTakeLines: (() -> Void)?
     /// A measurement of many lines at once has ended (the sweep, the confirmation, the new lines): the provider reads the footprint.
@@ -253,6 +261,7 @@ final class AutoEngine {
     private static let failoverFetchGap: Double = 600     // one quiet fetch after a failover, at most one in ten minutes
     private static let wakeSettle: Double = 3             // 4.0.0: the first probe after a wake waits this long — the radio wakes with the phone
     private static let takeAskGap: Double = 5             // 4.0.0: the provider is asked for the lines that wait at most this often
+    private static let saidCarry: Double = 30             // 4.0.0: a search the screen knew of goes on being said by the engine that starts on other lines within this
 
     init(queue: DispatchQueue, store: SkyRayStore, log: RingLog, lines: [Line], policy: AutoPolicy, apiPort: Int, current: String,
          network: String, hint: Hint?, pacing: FetchPacing, traffic: @escaping () -> (up: Int64, down: Int64),
@@ -322,6 +331,7 @@ final class AutoEngine {
         if searching {
             markSearching(true, force: true)                    // fresh at the moment it matters: the engine that starts next reads which lines are new
             pacing.search.ended(now: AutoEngine.mono())         // …and goes on with this search's pace (SearchFetch.resumeWithin)
+            if searchSaid { pacing.saidLeftAt = AutoEngine.mono() }   // 4.0.0: …and, where the screen knows of this search, goes on saying it
         }
         stopped = true
         if timerSuspended { timer?.resume(); timerSuspended = false }   // a suspended source must not be cancelled
@@ -392,8 +402,8 @@ final class AutoEngine {
         take()
     }
 
-    /// How long this search has gone on — from its own beginning, across a reload on other lines (AutoSchedule.searchingSince).
-    private func searchingFor(_ now: Double) -> Double { schedule.searchingSince.map { max(0, now - $0) } ?? 0 }
+    /// For how long nothing has answered in THIS search (searchEnteredAt) — not since the first of a run of searches.
+    private func searchingFor(_ now: Double) -> Double { searching ? max(0, now - searchEnteredAt) : 0 }
 
     /// 4.0.0: the screen is told of the search (TunnelState.searchSaid) — it has lasted, or the link has answered and no line did.
     /// The chip, which kept its last number meanwhile, follows.
@@ -910,7 +920,7 @@ final class AutoEngine {
     /// often than its lines, and which it was is found out when the link answers (confirm). A failure already held — its
     /// full-window probe failed — stays held. Nothing goes to the chip: a search not yet said on the screen keeps its number.
     private func silent(_ cur: Line) {
-        if pullFailedNow(cur.id) { condemn(cur.id); return }
+        if pullFailedNow(cur.id) { condemn(cur.id, quiet: true); return }
         if results[cur.id] != -1 { noted.insert(cur.id) }       // a note for the report, not a failure — one already held stays held
         results[cur.id] = -1
         probedSinceReport.insert(cur.id)
@@ -1214,13 +1224,13 @@ final class AutoEngine {
     }
 
     /// The line failed for good within this session: its result and its memory say so (its retry backs off).
-    private func condemn(_ id: String) {
+    private func condemn(_ id: String, quiet: Bool = false) {
         let again = results[id] == -1 && !noted.contains(id)   // already held as failed this episode: one failure on the memory, not two (2.1.2) — a note is not that
         noted.remove(id)
         results[id] = -1
         if !again { health.failed(label(id), now: AutoEngine.wall(), policy: policy) }
         probedSinceReport.insert(id)
-        if id == current { tellLatency() }
+        if id == current, !quiet { tellLatency() }             // `quiet`: a search is about to begin, and the chip waits for it to be said (4.0.0)
     }
 
     /// Searching: a step over every line in turn (two lines). The first to answer takes new connections; leaving the
@@ -1813,10 +1823,14 @@ final class AutoEngine {
             pacing.search.began(now: now)
             schedule.searchingBegan(now: now, firstAt: swept ? now + AutoEngine.searchFirstStep : nil, since: pacing.search.beganAt)   // every line has just been measured: the first step a few seconds on
             // 4.0.0: the App Group is told once the search's clock is set. `searching` at once — the app's own fetches follow it —;
-            // `searchSaid`, what the screen says, once the search has lasted or is confirmed (one that goes on across a reload is
-            // said at once): most searches are the phone's own network for a few seconds, and saying each of them made the app
-            // look as if it kept connecting and disconnecting
-            searchSaid = AutoCalm.shown(searchingFor: searchingFor(now), confirmed: pacing.search.confirmed)
+            // `searchSaid`, what the screen says, once THIS search has lasted or is confirmed: most searches are the phone's own
+            // network for a few seconds, and saying each of them made the app look as if it kept connecting and disconnecting.
+            // A search the screen had been told of, whose engine was replaced by a reload on other lines a moment ago, and they do
+            // not answer either: the same outage — it is not hidden again for ten seconds (once: the next search is judged by itself)
+            searchEnteredAt = now
+            let carried = now - pacing.saidLeftAt <= AutoEngine.saidCarry
+            if carried { pacing.saidLeftAt = -1_000_000 }
+            searchSaid = carried || AutoCalm.shown(searchingFor: 0, confirmed: pacing.search.confirmed)
             let said = searchSaid
             store.updateTunnelState { $0.searching = true; $0.outage = outage; $0.searchSaid = said }
             markSearching(true, force: true)

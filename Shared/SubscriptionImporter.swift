@@ -303,14 +303,19 @@ struct SubscriptionImporter {
         let snapshot = SubscriptionSnapshot(url: EthaLink.canonical(link), name: name, fetchedAt: Date(), info: info, lines: lines)
         store.saveSnapshot(snapshot)
         if let carried = carried, store.exitWant == carried { store.exitWant = nil }   // the fetch that carried the choice is answered: the box's word stands, confirmed or not (3.0.0)
-        // the running tunnel holds the set it started with: a different set has to reach it (AppModel sends .reload)
+        // the running tunnel holds the set it started with: a different set has to reach it (AppModel tells it: .reload for the customer's own act, .linesCame for a fetch of the app's own — 4.0.0)
         let fingerprint = LineReport.fingerprint(lines)
-        if let before = store.linesFingerprint, before != fingerprint { store.linesChanged = true }
+        let otherLines = store.linesFingerprint.map { $0 != fingerprint } ?? false
         // 3.0.1: the box moved this phone to another country — its own choice, the panel, or back to Auto when a country was turned off.
         // What is open stays on the country it was opened through (a page reloaded on its kept connection showed the old country's
         // address for as long as that connection lived). 3.0.2: the tunnel is told to drop what is open (exitMoved → .reloadCut) —
         // 3.0.1's plain reload restarted Xray alone, which lets open connections run on, and changed nothing.
-        if let held = held, EthaLink.token(of: held.url) == EthaLink.token(of: snapshot.url), Exits.moved(from: held.info.exit, to: info.exit) { store.linesChanged = true; store.exitMoved = true }
+        let moved = held.map { EthaLink.token(of: $0.url) == EthaLink.token(of: snapshot.url) && Exits.moved(from: $0.info.exit, to: info.exit) } ?? false
+        // 4.0.0: the "at once" word is written before the "changed" word. The app and the tunnel both read the two: a reader in the
+        // other process between the two writes must not take another country — dropped and reloaded at once — for other lines,
+        // which now wait for a quiet moment
+        if moved { store.exitMoved = true }
+        if otherLines || moved { store.linesChanged = true }
         store.linesFingerprint = fingerprint
         store.updateSelection { selection in
             let ids = Set(lines.map { $0.id })

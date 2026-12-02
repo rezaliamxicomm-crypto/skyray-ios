@@ -65,7 +65,7 @@ final class AutoCalmTests: XCTestCase {
         XCTAssertFalse(AutoCalm.shown(searchingFor: AutoCalm.searchShownAfter - 0.001, confirmed: false))
         XCTAssertTrue(AutoCalm.shown(searchingFor: AutoCalm.searchShownAfter, confirmed: false))
         XCTAssertTrue(AutoCalm.shown(searchingFor: 0, confirmed: true))
-        // a search that goes on across a reload counts from its own beginning
+        // the engine counts from the moment THIS search was entered: on a network that drops again and again every gap is a new one
         XCTAssertTrue(AutoCalm.shown(searchingFor: 120, confirmed: false))
     }
 

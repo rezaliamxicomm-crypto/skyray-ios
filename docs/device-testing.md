@@ -78,13 +78,18 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
      searching" for that moment, it holds "a line answers again" seconds later, and the screen never said Searching.
      With airplane mode left on, the screen says "Searching for a line…" some ten seconds after the log's "no line
      answers — searching", and Connected again soon after it is switched off.
-   - **Other lines wait for a quiet moment.** With the phone on its charger (there it does not sleep): ask us to change
-     this phone's lines on the server while a video plays, then open SkyRay and tap Refetch: the video goes on, and the
-     log says "the box sent other lines of the same account: they wait for a quiet moment". Leave SkyRay (it must not be
-     on screen), stop the video and leave the phone untouched for a minute: the log, read afterwards, says "the tunnel
-     is to reload on the lines the box sent (nothing has moved for … s)" and "reload: xray restarted on … lines" — never
-     in the first half minute after the phone woke. With SkyRay itself kept on screen the same takes five minutes. A
-     change of country in the Servers box still takes effect at once, as before.
+   - **Other lines wait for a quiet moment — unless you asked.** With the phone on its charger (there it does not
+     sleep), a video playing, and SkyRay last opened more than an hour ago: ask us to change this phone's lines on the
+     server, then open SkyRay and touch nothing (opened after an hour it refetches by itself). The video goes on, and
+     the log says "the app's own fetch: the box sent other lines of the same account: they wait for a quiet moment".
+     Leave SkyRay (it must not be on screen), stop the video and leave the phone untouched for a minute: the log, read
+     afterwards, says "the tunnel is to reload on the lines the box sent (nothing has moved for … s)" and "reload: xray
+     restarted on … lines" — never in the first half minute after the phone woke. With SkyRay itself kept on screen the
+     same takes five minutes. The other half: have the lines changed again and tap Refetch yourself — the reload is at
+     once, as it always was ("reload: xray restarted on … lines" within a second or two). A change of country in the
+     Servers box still takes effect at once, too.
+   - **Every gap is a new one.** In the metro, or with airplane mode switched on and off for a few seconds several
+     times within two minutes: the screen does not say Searching at the second or third short gap either.
    - **One answer is not a verdict.** After a line "bytes out and none back on …" the log now and then holds a second
      question: "… answers within 3000 ms (stall): staying" — the line in use was silent for a second and a half, one
      other line answered, and it was asked once more before anything moved. Nothing you were doing stops.

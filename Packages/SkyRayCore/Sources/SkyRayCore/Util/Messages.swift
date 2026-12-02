@@ -2,7 +2,7 @@ import Foundation
 
 /// App → tunnel requests (sendProviderMessage) and the tunnel's replies, as JSON.
 public struct TunnelRequest: Codable, Equatable {
-    public var cmd: String            // status | probe | ping | reload | reloadCut | logTail | fetched | expired (switch: an older app's pick, ignored since 2.0.0)
+    public var cmd: String            // status | probe | ping | reload | lines | reloadCut | logTail | fetched | expired (switch: an older app's pick, ignored since 2.0.0)
     public var lineId: String?
     public var lines: Int?
     public var urls: [String]?        // measure: the countries' probes (3.0.0)
@@ -15,10 +15,13 @@ public struct TunnelRequest: Codable, Equatable {
     /// Every line measured through the running core now, and the best taken by Auto's rules (AutoEngine).
     public static let ping = TunnelRequest(cmd: "ping")
     public static func logTail(_ n: Int) -> TunnelRequest { TunnelRequest(cmd: "logTail", lines: n) }
-    /// The subscription on disk changed (a fetch brought other lines). Until 3.1.2: Xray restarts on them, the engine with it.
-    /// 4.0.0: other lines of the same account wait in the tunnel for a quiet moment (AutoCalm); another account or another
-    /// user id still restarts Xray at once.
+    /// The subscription on disk changed (a fetch brought other lines): Xray restarts on them, the engine with it — now.
+    /// 4.0.0: sent only for the customer's own act (Refetch pressed, a link or a token just given).
     public static let reload = TunnelRequest(cmd: "reload")
+    /// 4.0.0: a fetch the app made by itself (on open, while searching, after a failover) brought other lines. They wait in
+    /// the tunnel for a quiet moment (AutoCalm); another account or another user id still restarts Xray at once. A tunnel
+    /// that does not know the word leaves them to its own look at the stored lines, fifteen seconds on.
+    public static let linesCame = TunnelRequest(cmd: "lines")
     /// The box moved this phone to another country (3.0.2): as `reload`, and every connection the apps hold through the tunnel is
     /// dropped first — hev stopped and started again on the same utun. Xray's own restart leaves what is open running on the
     /// connection it has, which the box pinned to the old country; what is dialled again leaves from the new one.

@@ -334,7 +334,7 @@ final class AppModel: ObservableObject {
         defer { refreshing = false }
         do {
             let snap = try await importer.fetchAndStore(link: link)
-            await afterFetch()
+            await afterFetch(byHand: true)   // a link or a token the customer has just given: what it brings is taken now
             banner = BannerMessage(text: L("link.added"), kind: .ok)
             AppLog.info("import (\(source.rawValue)): \(snap.lines.count) lines")
             if !vpn.isActive, phase == .idle { await connectTapped() }
@@ -372,7 +372,7 @@ final class AppModel: ObservableObject {
         defer { refreshing = false }
         do {
             _ = try await importer.refresh()
-            await afterFetch()
+            await afterFetch(byHand: true)   // the customer pressed Refetch: what it brings is taken now
             banner = BannerMessage(text: L("refreshed"), kind: .ok)
         } catch {
             banner = BannerMessage(text: importer.message(for: error), kind: .error)
@@ -381,17 +381,22 @@ final class AppModel: ObservableObject {
     }
 
     /// After any fetch: the screen, and the running tunnel told when the lines changed (it holds the set it started with).
-    /// 4.0.0: on `.reload` the tunnel no longer reloads at once — other lines of the same account wait for a quiet moment
-    /// (PacketTunnelProvider.linesArrived); another country (`.reloadCut`) is dropped and reloaded at once, as before.
-    private func afterFetch() async {
+    /// `byHand`: the customer asked for this fetch (Refetch, a link or a token just given) — the tunnel reloads at once
+    /// (`.reload`), as it always did: Refetch is what the app and the bot tell a customer whose lines serve badly to press,
+    /// and it must do something. A fetch the app made by itself (4.0.0, `.linesCame`): other lines of the same account wait
+    /// in the tunnel for a quiet moment (PacketTunnelProvider.linesArrived). Another country (`.reloadCut`) is dropped and
+    /// reloaded at once either way, as before.
+    private func afterFetch(byHand: Bool = false) async {
         reload()
         if store.linesChanged {
             store.linesChanged = false
             let moved = store.exitMoved      // another country (3.0.2): what the apps hold open is dropped, or it stays on the old one
             store.exitMoved = false
             if vpn.isActive {
-                AppLog.info(moved ? "the fetch brought another country: the tunnel drops what is open and reloads" : "the fetch brought other lines: the tunnel is told (4.0.0: it takes them at a quiet moment; another account or user id at once)")
-                _ = await vpn.send(moved ? .reloadCut : .reload)
+                AppLog.info(moved ? "the fetch brought another country: the tunnel drops what is open and reloads"
+                                  : byHand ? "the fetch brought other lines: the tunnel reloads"
+                                  : "the app's own fetch brought other lines: the tunnel takes them at a quiet moment (another account or user id at once)")
+                _ = await vpn.send(moved ? .reloadCut : (byHand ? .reload : .linesCame))
                 await pollStatus()
             }
         }

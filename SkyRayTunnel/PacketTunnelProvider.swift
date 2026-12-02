@@ -37,10 +37,11 @@ enum TunnelError: Error, CustomStringConvertible {
 /// With a line that carries none of this runs, but for one look every fifteen seconds at when the stored subscription
 /// last changed.
 ///
-/// 4.0.0: other lines no longer reload the tunnel at once (linesArrived). Whatever brings them — the app's "reload", the
-/// tunnel's own fetch, a fetch nobody told the tunnel of — they are handed to the engine, which asks for the reload at a
-/// quiet moment (AutoEngine.linesWait, onTakeLines → takeWaitingLines; AutoCalm has the rule and why). Another country,
-/// another account and another user id reload at once, as before.
+/// 4.0.0: other lines no longer reload the tunnel at once (linesArrived). Whichever fetch brings them by itself — the app's
+/// own (its "lines"), the tunnel's own, one nobody told the tunnel of — they are handed to the engine, which asks for the
+/// reload at a quiet moment (AutoEngine.linesWait, onTakeLines → takeWaitingLines; AutoCalm has the rule and why). Another
+/// country, another account, another user id and the customer's own act (Refetch, a link just given: "reload") reload at
+/// once, as before.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let store = SkyRayStore.appGroup()
     private lazy var log = RingLog(url: store.tunnelLogURL)
@@ -103,6 +104,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             AppLog.shared = self.log                 // the shared fetch (3.1.0) writes its lines into the tunnel's log here
             self.fetching = false; self.tunnelFetches = 0; self.fetchSkips = 0; self.peakMB = 0
             self.pacing.search = SearchFetch(); self.pacing.lastSearchFetchAt = -1_000_000; self.pacing.lastFailoverFetchAt = -1_000_000; self.pacing.pullTimes = []
+            self.pacing.saidLeftAt = -1_000_000
             self.asleep = false; self.refusals = 0; self.fetchOff = nil; self.noFetchSaid = [:]
             self.snapshotLookedAt = self.snapshotModified(); self.storedDiffersSince = nil
             // a report the tunnel's own fetch carried is cleared here, on this queue: the engine writes the same file from it
@@ -484,7 +486,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         linesArrived(cut: cut, from: "the stored lines are not the ones the tunnel holds (a fetch nobody told it of)")
     }
 
-    /// 4.0.0 — other lines have come: the app's fetch (its "reload"), the tunnel's own, or one nobody told the tunnel of. Until
+    /// 4.0.0 — other lines have come with a fetch nobody asked for by hand: the app's own (its "lines"; the customer's own act —
+    /// Refetch, a link just given — is "reload" and reloads at once), the tunnel's own, or one nobody told the tunnel of. Until
     /// 3.1.2 the tunnel reloaded on them at once: new connections failed for the second or two Xray took, the engine began anew,
     /// the screen said "Connecting…" — in the middle of whatever the customer was doing, and after every line the phone had
     /// reported as failed. Now only what cannot wait reloads here: another country (`cut` — what is open must not stay where it
@@ -727,9 +730,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                     reply.outcome = outcome
                     completionHandler?(try? JSONEncoder().encode(reply))
                 }
-            case "reload":
+            case "reload":      // the customer's own act — Refetch pressed, a link or a token just given: what it brought is taken now, as ever
                 self.refusals = 0; self.fetchOff = nil      // the app's fetch was answered with lines: the tunnel may fetch by itself again
-                self.linesArrived(cut: false, from: "the app's fetch")   // 4.0.0: other lines wait for a quiet moment; another account or user id reloads now
+                self.reloadLines()
+                answer()
+            case "lines":       // 4.0.0: a fetch the app made by itself (on open, while searching, after a failover) brought other lines:
+                self.refusals = 0; self.fetchOff = nil      // they wait for a quiet moment; another account or user id reloads now (linesArrived)
+                self.linesArrived(cut: false, from: "the app's own fetch")
                 answer()
             case "reloadCut":   // another country (3.0.2): what the apps hold open is dropped with the reload
                 self.refusals = 0; self.fetchOff = nil
