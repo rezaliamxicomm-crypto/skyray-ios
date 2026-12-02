@@ -2,9 +2,10 @@ import SwiftUI
 import UIKit
 import SkyRayCore
 
-/// No account yet, as on Android: "Almost there", the hint, one Paste link button (the page copied the link), and
-/// Scan QR code as a text button — in a panel on the ground. A Paste with no link on the clipboard opens the box
-/// to put it in (LinkBoxSheet): never a dead end.
+/// No account yet, as on Android: "Almost there", the hint, one Paste button (4.0.0: what the customer copied in the
+/// bot is the subscription's token; a link from before is taken as ever), and Scan QR code as a text button — in a
+/// panel on the ground. A Paste with nothing of ours on the clipboard opens the box to put it in (LinkBoxSheet):
+/// never a dead end.
 struct EmptyCard: View {
     @EnvironmentObject private var model: AppModel
     @State private var showScanner = false

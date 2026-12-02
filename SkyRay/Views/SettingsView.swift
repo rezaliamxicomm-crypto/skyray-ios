@@ -8,6 +8,9 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var confirmDelete = false
     @State private var showLogs = false
+    @State private var showLinkBox = false      // 4.0.0: the box and the scanner for a phone that already holds a subscription
+    @State private var showScanner = false
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         ScrollView {
@@ -20,6 +23,9 @@ struct SettingsView: View {
                 Button { rate() } label: { row("star", L("rate.app"), L("rate.hint")) }
                 NavigationLink(destination: AboutView()) { row("info.circle", L("about"), nil) }
                 Button { open(Etha.privacyURL) } label: { row("hand.raised", L("privacy"), nil) }
+                // 4.0.0: Home's empty card has Paste and Scan only while there is no subscription; here they change the one held
+                Button { showLinkBox = true } label: { row("plus.circle", L("settings.add"), L("settings.add.hint")) }
+                Button { showScanner = true } label: { row("qrcode.viewfinder", L("scan"), L("settings.scan.hint")) }
                 Button { confirmDelete = true } label: { row("trash", L("delete.account"), L("delete.hint")) }
             }
         }
@@ -33,6 +39,20 @@ struct SettingsView: View {
             Text(L("delete.confirm"))
         }
         .sheet(isPresented: $showLogs) { LogShareSheet(urls: logURLs) }
+        .sheet(isPresented: $showLinkBox) {
+            LinkBoxSheet { link in
+                showLinkBox = false
+                dismiss()      // back to Home, where the import shows its progress and its outcome
+                Task { await model.importLink(link, source: .paste) }
+            }
+        }
+        .sheet(isPresented: $showScanner) {
+            QRScannerSheet { text in
+                showScanner = false
+                dismiss()
+                Task { await model.importLink(text, source: .qr) }
+            }
+        }
     }
 
     private var logURLs: [URL] {

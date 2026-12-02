@@ -77,6 +77,67 @@ final class SubscriptionTests: XCTestCase {
         XCTAssertEqual(EthaLink.name(of: link), "EthaVPN")
         XCTAssertEqual(EthaLink.token(of: link + "#x"), "0123456789abcdef")
     }
+    // MARK: 4.0.0 — the token alone in place of the link
+
+    func testTheTokenAloneBecomesTheLinkTheAppUses() {
+        let code = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        let link = "https://fra.skyrayconfig.org/sub/0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        XCTAssertEqual(EthaLink.link(ofCode: code), link)
+        XCTAssertEqual(EthaLink.link(ofCode: "  \(code)\n"), link)
+        XCTAssertEqual(EthaLink.link(ofCode: code.uppercased()), link)             // typed in capitals: the same token
+        XCTAssertEqual(EthaLink.link(ofCode: "`\(code)`"), link)                    // copied with the marks of a code block
+        XCTAssertEqual(EthaLink.link(ofCode: "«\(code)»."), link)
+        XCTAssertEqual(EthaLink.link(ofCode: "\u{200F}\(code)\u{200F}"), link)     // the direction marks of a right-to-left message
+        XCTAssertTrue(EthaLink.isSubLink(EthaLink.link(ofCode: code)))
+        XCTAssertEqual(EthaLink.token(of: EthaLink.link(ofCode: code)), code)
+        // only the shape the service makes: 32 hexadecimal characters, no more, no fewer, nothing else
+        XCTAssertNil(EthaLink.link(ofCode: String(code.dropLast())))
+        XCTAssertNil(EthaLink.link(ofCode: code + "0"))
+        XCTAssertNil(EthaLink.link(ofCode: "g" + code.dropFirst()))
+        XCTAssertNil(EthaLink.link(ofCode: "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9"))   // a UUID is not one
+        XCTAssertNil(EthaLink.link(ofCode: "0a1b2c3d 4e5f6071 8293a4b5 c6d7e8f9"))
+        XCTAssertNil(EthaLink.link(ofCode: "12345678"))
+        XCTAssertNil(EthaLink.link(ofCode: "hello"))
+        XCTAssertNil(EthaLink.link(ofCode: ""))
+        XCTAssertNil(EthaLink.link(ofCode: nil))
+    }
+
+    func testTheTokenIsFoundInPastedTextAndALinkStillIs() {
+        let code = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        let link = "https://fra.skyrayconfig.org/sub/0a1b2c3d4e5f60718293a4b5c6d7e8f9"
+        XCTAssertEqual(EthaLink.extract(from: code), link)
+        XCTAssertEqual(EthaLink.extract(from: "کد اشتراک شما:\n\(code)"), link)
+        XCTAssertEqual(EthaLink.extract(from: "Your subscription: \(code)."), link)
+        XCTAssertEqual(EthaLink.extract(from: "\u{2068}\(code)\u{2069}"), link)
+        // a link is taken as before, on every address it was ever handed out on
+        XCTAssertEqual(EthaLink.extract(from: link), link)
+        XCTAssertEqual(EthaLink.extract(from: "https://www.harlow-systems.org/sub/\(code)"), link)
+        XCTAssertEqual(EthaLink.extract(from: "https://fra.mobileiphone.org/sub/\(code)#EthaVPN"), link + "#EthaVPN")
+        // what stands first is taken
+        let other = "https://fra.skyrayconfig.org/sub/ffffffffffffffffffffffffffffffff"
+        XCTAssertEqual(EthaLink.extract(from: "\(other)\n\(code)"), other)
+        XCTAssertEqual(EthaLink.extract(from: "\(code)\n\(other)"), link)
+        // nothing that only looks like one
+        XCTAssertNil(EthaLink.extract(from: "order 0a1b2c3d4e5f60718293a4b5c6d7e8f arrived"))
+        XCTAssertNil(EthaLink.extract(from: "https://example.org/sub/\(code)"))
+        XCTAssertNil(EthaLink.extract(from: "md5:\(code)"))
+        XCTAssertTrue(EthaLink.sameAccount(EthaLink.extract(from: code), "https://fra.mobileiphonez.org/sub/\(code)#x"))
+    }
+
+    func testEndedIsPastTheExpiryOrOutOfData() {
+        let now: Int64 = 1_800_000_000
+        func info(_ expire: Int64, _ total: Int64, _ down: Int64 = 0, _ up: Int64 = 0) -> SubscriptionInfo {
+            var i = SubscriptionInfo(); i.expire = expire; i.total = total; i.download = down; i.upload = up; return i
+        }
+        XCTAssertFalse(SubscriptionHeaders.ended(info(now + 86400, 10_000, 100, 100), now: now))
+        XCTAssertTrue(SubscriptionHeaders.ended(info(now - 1, 10_000, 100, 100), now: now))
+        XCTAssertTrue(SubscriptionHeaders.ended(info(now + 86400, 10_000, 9_000, 1_000), now: now))    // data used up
+        XCTAssertTrue(SubscriptionHeaders.ended(info(now + 86400, 10_000, 20_000, 0), now: now))
+        XCTAssertFalse(SubscriptionHeaders.ended(info(0, 0, 5_000_000, 0), now: now))                  // no expiry, unlimited
+        XCTAssertFalse(SubscriptionHeaders.ended(info(-1, -1, 0, 0), now: now))                        // the headers never came: not known to have ended
+        XCTAssertFalse(SubscriptionHeaders.ended(info(now + 1, 0, 0, 0), now: now))
+    }
+
     func testOldAddressesMoveToTheCurrentOne() {
         let old = "https://fra.mobileiphone.org/sub/0123456789abcdef#EthaVPN"
         let now = "https://fra.skyrayconfig.org/sub/0123456789abcdef#EthaVPN"

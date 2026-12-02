@@ -45,16 +45,34 @@ public enum EthaLink {
         return ta == token(of: normalized(b))
     }
 
-    /// The link inside pasted text: tokens split on whitespace, trailing punctuation trimmed, an earlier address moved.
+    // the direction and joining marks a right-to-left message leaves around a copied link or code: not spaces, never part of either
+    private static let invisible = Set("\u{200B}\u{200C}\u{200D}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{FEFF}".unicodeScalars)
+    // what may stand around a code in a copied or forwarded message: quotes, brackets, a colon, the punctuation of a sentence
+    private static let aroundCode: Set<Character> = ["`", "'", "\"", "«", "»", "(", ")", "[", "]", "<", ">", ":", ".", ",", "،", "؛"]
+    private static let hexDigits = Set("0123456789abcdefABCDEF")
+
+    /// 4.0.0 (the operator's word: no address in the chat): the bot hands out the token alone in place of a link. That
+    /// token — 32 hexadecimal characters — as the link the app uses: https://<the link address>/sub/<it, in lower case>.
+    /// Anything else: nil. The service makes every token that way; a shorter or longer run of characters is not one, so
+    /// a word or a number that was copied is never taken for it. As the Android app does (EthaSubscription.linkOfCode).
+    public static func link(ofCode text: String?) -> String? {
+        guard let text = text else { return nil }
+        var t = String(String.UnicodeScalarView(text.unicodeScalars.filter { !invisible.contains($0) })).trimmingCharacters(in: .whitespacesAndNewlines)
+        while let first = t.first, aroundCode.contains(first) { t.removeFirst() }
+        while let last = t.last, aroundCode.contains(last) { t.removeLast() }
+        guard t.count == 32, t.allSatisfy({ hexDigits.contains($0) }) else { return nil }
+        return "https://\(Etha.subHost)\(Etha.subPath)\(t.lowercased())"
+    }
+
+    /// The link inside pasted text: tokens split on whitespace, trailing punctuation trimmed, an earlier address moved,
+    /// and the token alone (link(ofCode:), 4.0.0) as its link. What is found first is taken.
     public static func extract(from text: String?) -> String? {
         guard let text = text else { return nil }
         let trailing: Set<Character> = [".", ",", ")", "]", "؛", "،"]
-        let invisible = Set("\u{200B}\u{200C}\u{200D}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{FEFF}".unicodeScalars)
         for piece in text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
-            // the direction and joining marks a right-to-left message leaves around a copied link: not spaces, never part of a link
             var t = String(String.UnicodeScalarView(piece.unicodeScalars.filter { !invisible.contains($0) }))
             while let last = t.last, trailing.contains(last) { t.removeLast() }
-            if let link = normalized(t) { return link }
+            if let found = normalized(t) ?? link(ofCode: t) { return found }
         }
         return nil
     }

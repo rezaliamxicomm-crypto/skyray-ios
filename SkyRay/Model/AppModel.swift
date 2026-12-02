@@ -111,6 +111,8 @@ final class AppModel: ObservableObject {
 
     var lines: [Line] { snapshot?.lines ?? [] }
     var hasSubscription: Bool { !(snapshot?.lines.isEmpty ?? true) }
+    /// The stored subscription is past its expiry or out of data (4.0.0: the clipboard is looked at again then).
+    var subscriptionEnded: Bool { snapshot.map { SubscriptionHeaders.ended($0.info) } ?? false }
     var isConnected: Bool { vpn.status == .connected }
     /// The tunnel is up or coming up (connected, connecting, reasserting during a reload): what the update gate takes its form
     /// from (3.1.1) — "connected" alone reads false through every reload and would offer Connect into a tunnel that runs.
@@ -180,7 +182,8 @@ final class AppModel: ObservableObject {
         if declarationAccepted, !hasSubscription, store.deletedLink == nil {
             await OldAppImport.attempt(model: self)
         }
-        if declarationAccepted, !hasSubscription {
+        // 4.0.0: a phone whose subscription has ended looks too — the next one's is taken as on a new phone, and takes its place
+        if declarationAccepted, !hasSubscription || subscriptionEnded {
             if await ClipboardImport.attempt(model: self) == false {
                 try? await Task.sleep(nanoseconds: 400_000_000)
                 _ = await ClipboardImport.attempt(model: self)
@@ -310,6 +313,7 @@ final class AppModel: ObservableObject {
     func importFromClipboard(_ link: String) async {
         // by account, not by text: the deleted link may carry a name or an earlier address
         guard link != clipboardTried, !EthaLink.sameAccount(link, store.deletedLink) else { return }
+        guard !EthaLink.sameAccount(link, snapshot?.url) else { return }   // its own (4.0.0: an ended phone looks too): a renewal arrives by the refresh
         clipboardTried = link
         await importLink(link, source: .clipboard)
     }

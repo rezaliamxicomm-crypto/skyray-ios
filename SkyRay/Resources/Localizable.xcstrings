@@ -31,19 +31,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "👇 Tap Paste link — that's all."
+            "value": "👇 Tap Paste — that's all."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "👇 روی «چسباندن لینک» بزنید؛ همین."
+            "value": "👇 روی «چسباندن» بزنید؛ همین."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "👇 Нажмите «Вставить ссылку» — и всё."
+            "value": "👇 Нажмите «Вставить» — и всё."
           }
         }
       }
@@ -54,19 +54,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No link found. In Telegram, tap your link — it opens here."
+            "value": "Nothing to add was found. In Telegram, tap ⚡ in the bot, then come back."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "لینکی پیدا نشد. در تلگرام روی لینک خود بزنید؛ همین‌جا باز می‌شود."
+            "value": "چیزی برای افزودن پیدا نشد. در تلگرام، در ربات روی ⚡ بزنید و برگردید."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ссылка не найдена. Нажмите на свою ссылку в Telegram — она откроется здесь."
+            "value": "Добавить нечего. В Telegram нажмите ⚡ в боте и вернитесь."
           }
         }
       }
@@ -77,19 +77,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Add your link"
+            "value": "Add your subscription"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "لینک خود را اضافه کنید"
+            "value": "اشتراک خود را اضافه کنید"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Добавьте вашу ссылку"
+            "value": "Добавьте вашу подписку"
           }
         }
       }
@@ -100,19 +100,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "No link was found to paste. Paste or type it here, or open Telegram and tap your link — it opens SkyRay."
+            "value": "Nothing to paste was found. Paste or type it here, or open Telegram, tap ⚡ in the bot and come back."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "لینکی برای چسباندن پیدا نشد. آن را همین‌جا بچسبانید یا بنویسید، یا تلگرام را باز کنید و روی لینک خود بزنید؛ SkyRay باز می‌شود."
+            "value": "چیزی برای چسباندن پیدا نشد. آن را همین‌جا بچسبانید یا بنویسید، یا تلگرام را باز کنید، در ربات روی ⚡ بزنید و برگردید."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ссылка для вставки не найдена. Вставьте или введите её здесь либо откройте Telegram и нажмите на вашу ссылку — откроется SkyRay."
+            "value": "Вставить нечего. Вставьте или введите здесь либо откройте Telegram, нажмите ⚡ в боте и вернитесь."
           }
         }
       }
@@ -169,19 +169,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Paste link"
+            "value": "Paste"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "چسباندن لینک"
+            "value": "چسباندن"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Вставить ссылку"
+            "value": "Вставить"
           }
         }
       }
@@ -836,19 +836,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "That is not an EthaVPN link"
+            "value": "That is not a SkyRay subscription"
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "این لینک EthaVPN نیست"
+            "value": "این اشتراک SkyRay نیست"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Это не ссылка EthaVPN"
+            "value": "Это не подписка SkyRay"
           }
         }
       }
@@ -1066,19 +1066,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Your subscription, its servers and all account data are removed from this phone. Your link in Telegram keeps working, so you can add it again any time."
+            "value": "Your subscription, its servers and all account data are removed from this phone. Your subscription in Telegram keeps working, so you can add it again any time."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "اشتراک، سرورها و همه‌ی اطلاعات حساب از این گوشی پاک می‌شود. لینک شما در تلگرام همچنان کار می‌کند و هر وقت خواستید دوباره اضافه می‌شود."
+            "value": "اشتراک، سرورها و همه‌ی اطلاعات حساب از این گوشی پاک می‌شود. اشتراک شما در تلگرام همچنان کار می‌کند و هر وقت خواستید دوباره اضافه می‌شود."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Подписка, её серверы и все данные аккаунта будут удалены с этого телефона. Ваша ссылка в Telegram продолжит работать — добавить её можно в любой момент."
+            "value": "Подписка, её серверы и все данные аккаунта будут удалены с этого телефона. Ваша подписка в Telegram продолжит работать — добавить её можно в любой момент."
           }
         }
       }
@@ -1296,19 +1296,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This link is not valid anymore."
+            "value": "This subscription is not valid anymore."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "این لینک دیگر معتبر نیست."
+            "value": "این اشتراک دیگر معتبر نیست."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Эта ссылка больше не действительна."
+            "value": "Эта подписка больше не действительна."
           }
         }
       }
@@ -2498,19 +2498,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This link is already in use on %@ phones; the limit is %@. Remove a phone in the Telegram bot, or ask support."
+            "value": "This subscription is already in use on %@ phones; the limit is %@. Remove a phone in the Telegram bot, or ask support."
           }
         },
         "fa": {
           "stringUnit": {
             "state": "translated",
-            "value": "این لینک هم‌اکنون روی %@ گوشی استفاده می‌شود؛ سقف %@ است. یکی از گوشی‌ها را در ربات تلگرام حذف کنید یا از پشتیبانی بپرسید."
+            "value": "این اشتراک هم‌اکنون روی %@ گوشی استفاده می‌شود؛ سقف %@ است. یکی از گوشی‌ها را در ربات تلگرام حذف کنید یا از پشتیبانی بپرسید."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Эта ссылка уже используется на %@ телефонах; лимит — %@. Удалите телефон в Telegram-боте или обратитесь в поддержку."
+            "value": "Эта подписка уже используется на %@ телефонах; лимит — %@. Удалите телефон в Telegram-боте или обратитесь в поддержку."
           }
         }
       }
@@ -2695,6 +2695,75 @@
           "stringUnit": {
             "state": "translated",
             "value": "Обновить"
+          }
+        }
+      }
+    },
+    "settings.add": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add a subscription"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "افزودن اشتراک"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить подписку"
+          }
+        }
+      }
+    },
+    "settings.add.hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste or type what you got in the bot. It takes the place of the subscription on this phone"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "آنچه از ربات گرفته‌اید را بچسبانید یا بنویسید. جای اشتراک فعلی این گوشی را می‌گیرد"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вставьте или введите полученное в боте. Заменит подписку на этом телефоне"
+          }
+        }
+      }
+    },
+    "settings.scan.hint": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan it from another screen. It takes the place of the subscription on this phone"
+          }
+        },
+        "fa": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "آن را از صفحه‌ی دیگری اسکن کنید. جای اشتراک فعلی این گوشی را می‌گیرد"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отсканируйте с другого экрана. Заменит подписку на этом телефоне"
           }
         }
       }

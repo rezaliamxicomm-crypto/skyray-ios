@@ -58,6 +58,13 @@ public enum SubscriptionHeaders {
         return (seconds + 86399) / 86400
     }
 
+    /// Whether a subscription has ended: past its expiry, or its data used up. A figure that never came (-1) and
+    /// "no expiry" / "unlimited" (0) are no end. Android's EthaSubscription.ended (4.0.0).
+    public static func ended(_ info: SubscriptionInfo, now: Int64 = Int64(Date().timeIntervalSince1970)) -> Bool {
+        if daysLeft(expire: info.expire, now: now) == 0 { return true }
+        return info.total > 0 && max(0, info.download) + max(0, info.upload) >= info.total
+    }
+
     /// The allowance on the data tile: "120 GB", "70.2 GB" — one decimal, dropped when it would be ".0" (the used
     /// figure beside it keeps its decimal); under 1 GB whole MB, then KB. Android's EthaSubscription.quotaText.
     public static func quotaText(bytes: Int64) -> String {
