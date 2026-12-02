@@ -52,3 +52,17 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
    (airplane mode on until it does, off just before the lock): picked up again, it is connected within seconds.
 5. Test again re-picks the fastest line; picking a line pins it; Auto unpins.
 6. Settings → Delete account: the VPN profile goes, the empty card is back, the clipboard does not re-add the link.
+7. **4.0.0 — the subscription comes as its token, no address.** Only a phone shows these:
+   - A new install (or after Delete account), the token copied in Telegram first: on opening, iOS asks "Allow Paste" —
+     once — and after "Allow" the account is added by itself. "Don't Allow": nothing is added and the question does
+     not come back until something else is copied; the Paste button and the box still work.
+   - With something else on the clipboard (any word): the question comes once, nothing is added, no error is shown.
+   - The Paste button with the token copied adds the account; with nothing of ours copied it opens the box, where
+     the token (or a link from before) can be pasted or typed.
+   - Scan QR code reads a QR that holds the token, and one that holds a link from before.
+   - A phone whose subscription has ended: the next subscription's token, copied, is taken on opening the app, and
+     the new subscription stands in the old one's place. A phone whose subscription works is asked nothing.
+   - Settings → "Add a subscription" and "Scan QR code": each takes a token of another account, and the app is back
+     on Home with the new subscription. A token nobody has leaves the subscription as it was and says so.
+   - Nowhere does the app say "code" for it (Apple's rule on codes bought elsewhere): "Paste", "Add your subscription".
+
