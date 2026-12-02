@@ -43,10 +43,11 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
 4. Lock the phone for ten minutes, then use it: still connected. Since 3.1.2 this is a test of its own, **with the phone
    unplugged** (on power or attached to Xcode a phone does not sleep) and the tunnel's log read afterwards. It has said
    something only when the log holds a line "the phone slept under a measurement … nothing is read from it" (or "under a
-   pull"): then no "did not answer its probe" stands for that same measurement. What follows it is a fresh probe of the
-   line in use, made awake and believed as before — if that one fails (the phone's network not back in its first seconds
-   awake) a failover and even "no line answers — searching" may follow: that is no fault of this change but the open
-   question of a settle after the wake, so note the lines around it for us. Twice more: the lock
+   pull"): then no "did not answer its probe" stands for that same measurement. What follows it outside a search is a
+   fresh probe of the line in use, made awake and believed as before (inside a search the search's next step follows) —
+   if that probe fails (the phone's network not back in its first seconds awake) a failover and even "no line answers —
+   searching" may follow: that is no fault of this change but the open question of a settle after the wake, so note the
+   lines around it for us. Twice more: the lock
    pressed a second or two after Connect (the first pass is cut), and the lock pressed while the app shows Searching
    (airplane mode on until it does, off just before the lock): picked up again, it is connected within seconds.
 5. Test again re-picks the fastest line; picking a line pins it; Auto unpins.

@@ -15,8 +15,8 @@ import Foundation
 /// A measurement the phone slept under is no measurement: nothing is recorded and nothing is held against a line. What becomes
 /// of the thing that asked for it is the engine's to say, case by case (AutoEngine's header: a step stays due, a search's
 /// rotation moves on, a failover is left to the probe of the line in use that follows). A wall clock set forward under a
-/// measurement reads as a sleep too: that one measurement is lost, and outside a search the line in use is probed once
-/// more. Pure.
+/// measurement reads as a sleep too: that one measurement is lost — and where it was a probe outside a search, the line in
+/// use is probed once more (a pull so lost asks for nothing). Pure.
 public struct SleepWatch: Equatable {
     /// How far the wall clock may run ahead of the awake clock before the stretch counts as slept through. The two are read one
     /// after the other, and a wall clock is corrected now and then by a fraction of a second: one second is clear of both.

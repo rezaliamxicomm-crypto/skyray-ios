@@ -35,7 +35,7 @@ import SkyRayXray
 ///     and no failover, no move by latency and no search is built on it. What becomes of the asker: a trickle step, the probe
 ///     of the line in use and the lines a fetch brought stay due; a search's rotation moves past the step's lines, the next
 ///     step due at once; a failover, a sweep, a second look and the question before a search are dropped — the probe of the
-///     line in use that follows the wake (asked for again where a measurement is voided on an awake phone) stands in for
+///     line in use that follows the wake (asked for again where a probe is voided on an awake phone, outside a search) stands in for
 ///     them, and it takes a line whose pull has just failed as failed; the Connect pull and the pull on the box's advice
 ///     stay owed; a confirmation waits for the link's next answer; and an answer of the link from before a sleep — or to a
 ///     call of the engine's own made before one — tells the box nothing: where the box has not been told yet the lines are
@@ -1451,7 +1451,8 @@ final class AutoEngine {
     /// Our link answered (the app's fetch: on open, hourly, after a failover, while searching): the box's advice is fresh. The line
     /// in use the box now calls dead for this network is pulled — the phone's own evidence wins: a line that carries stays — and
     /// left for a live one when it carries nothing; a subscription the box had called ended is back.
-    /// `own` (3.1.2): the answer is to the engine's own call (the tunnel's fetch) — it counts from the moment that call was made.
+    /// `own` (3.1.2): the answer is to the engine's own call (the tunnel's fetch) — it counts from the moment that call was made
+    /// (an engine made while the call was out knows no such moment: from now, like the app's).
     func onFetched(own: Bool = false) {
         if store.tunnelState.lineReport == nil {              // the fetch spent the header: the pulls it carried are delivered
             pulls.removeFirst(min(reportedPulls, pulls.count))
