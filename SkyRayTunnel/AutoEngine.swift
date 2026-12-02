@@ -29,6 +29,10 @@ import SkyRayXray
 ///     first; a line whose pull failed is not taken, and its HEAD answer not believed, for a minute. One quiet fetch follows
 ///     a failover — the app's when it is on screen, the tunnel's own when it is not. Until 3.0.2: one alternative, then one
 ///     more, then Searching;
+///   - sleep (3.1.2): a measurement or a pull the phone slept under is no measurement (SleepWatch: a sleep was announced, or
+///     the wall clock ran ahead of the awake clock) — its time limits ran out in the dark, on lines that were never really
+///     asked. measureOnce answers it empty and pull answers nil: nothing is recorded, no failover and no search is built
+///     on it, and what asked for it asks again when the phone is awake. Until 3.1.1 it read as the failure of every line in it;
 ///   - a failed line backs off (15 → 30 → 60 → 120 min) and the memory of the network is kept across sessions
 ///     (SkyRayStore.lineHealth); a network change loads the new network's memory intact (leaving a dead line for its
 ///     known-good one at once) and restarts the first pass in 15 s; the same network coming back forgives every line;
@@ -129,6 +133,7 @@ final class AutoEngine {
     private var timerSuspended = false
     private var measuring = false
     private var paused = false
+    private var sleeps = 0                         // 3.1.2: how often the phone has gone to sleep under this engine (SleepWatch)
     private var stopped = false
     private(set) var searching = false
     private var movedInPass = false
@@ -216,6 +221,13 @@ final class AutoEngine {
     static func mono() -> Double { ProcessInfo.processInfo.systemUptime }
     private static func wall() -> TimeInterval { Date().timeIntervalSince1970 }
 
+    /// The clocks and the sleeps as they stand, taken where a measurement or a pull begins (3.1.2, SleepWatch).
+    private func watch() -> SleepWatch { SleepWatch(wall: AutoEngine.wall(), mono: AutoEngine.mono(), sleeps: sleeps) }
+    /// Has the phone slept since `began`? Then what was measured meanwhile was frozen with it and says nothing of a line.
+    private func slept(since began: SleepWatch) -> Bool {
+        began.slept(wall: AutoEngine.wall(), mono: AutoEngine.mono(), sleeps: sleeps, asleepNow: paused)
+    }
+
     // MARK: the provider's calls
 
     func start() {
@@ -268,6 +280,7 @@ final class AutoEngine {
     /// The device sleeps: the clock stops with it (no 1 Hz wake-ups); traffic cannot flow meanwhile either.
     func pause() {
         paused = true
+        sleeps += 1                                             // 3.1.2: whatever is out now is measured across a sleep, and says nothing (SleepWatch)
         if !timerSuspended, let t = timer { t.suspend(); timerSuspended = true }
     }
 
@@ -497,6 +510,7 @@ final class AutoEngine {
         measuring = true
         measureOnce(which, concurrency: which.count, url: url, timeoutMs: timeout) { [weak self] out in
             guard let self = self else { return }
+            guard !out.isEmpty else { self.measuring = false; return }   // no measurement at all (3.1.2: the phone slept under it): the step stays due
             if scout {
                 let back = out.values.contains { $0 > 0 }
                 self.schedule.fallback = AutoSchedule.nextFallback(current: true, targetAnswered: back, fallbackAnswered: false)
@@ -540,6 +554,7 @@ final class AutoEngine {
         measuring = true
         measureOnce([l], concurrency: 1, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] out in
             guard let self = self else { return }
+            guard !out.isEmpty else { self.measuring = false; return }   // no measurement at all (3.1.2): the probe stays due
             if (out[l.id] ?? -1) < 0, !self.firstReading, !self.earlyRetried, AutoEngine.mono() - self.startedAt < AutoEngine.earlyRetryWindow {
                 // the first probe after Connect ran on a tunnel still settling: once more in a second, nothing held against the line (2.1.1)
                 self.earlyRetried = true
@@ -577,6 +592,7 @@ final class AutoEngine {
             guard let self = self else { return }
             self.measuring = false
             guard !self.stopped else { return }
+            guard !out.isEmpty else { return }                  // no measurement at all (3.1.2: the phone slept under it): no failover is built on it
             self.record(out, which: which, condemn: false)      // a 1.5-s window: answers count, failures do not
             if !currentFailed, self.answers(out, cur.id) {
                 // the line in use answers its HEAD; after a stall that is not the whole story (2.1.2): the pull is the second opinion,
@@ -842,7 +858,7 @@ final class AutoEngine {
     /// The confirmation's measurement has come back. `told`: the box has been told in this search already — then this was only a
     /// look for lines that came back (a phone put away, past the steps' ten minutes).
     private func confirmed(all: [Line], control: [Line], out: [String: Int64], fb: [String: Int64], told: Bool) {
-        guard !stopped, !paused, searching else { return }       // paused: the phone went to sleep under the measurement — it says nothing
+        guard !stopped, !paused, searching, !out.isEmpty else { return }   // paused, or an empty answer (3.1.2): the phone slept under the measurement — it says nothing
         var seen = out
         var among = all
         if !out.values.contains(where: { $0 > 0 }), fb.values.contains(where: { $0 > 0 }) {
@@ -881,6 +897,7 @@ final class AutoEngine {
             self.measuring = false
             self.onMeasured?()
             guard !self.stopped else { return }
+            guard !out.isEmpty else { self.startNew = which; return }   // no measurement at all (3.1.2): the new lines are measured at the next tick
             self.record(out, which: which, condemn: false)
             guard let best = which.filter({ self.answers(out, $0.id) }).min(by: { (out[$0.id] ?? Int64.max) < (out[$1.id] ?? Int64.max) }) else {
                 self.log.warn("auto: none of the \(which.count) line(s) the box just gave answers yet")
@@ -969,6 +986,7 @@ final class AutoEngine {
         measuring = true
         measureOnce(which, concurrency: which.count, url: url, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] out in
             guard let self = self else { return }
+            guard !out.isEmpty else { self.measuring = false; return }   // no measurement at all (3.1.2): the step is taken again
             if scout {
                 let back = out.values.contains { $0 > 0 }
                 self.schedule.fallback = AutoSchedule.nextFallback(current: true, targetAnswered: back, fallbackAnswered: false)
@@ -980,7 +998,7 @@ final class AutoEngine {
             if other, let heard = which.first(where: { self.answers(out, $0.id) }) {
                 self.measureOnce([heard], concurrency: 1, url: Etha.probeURL, timeoutMs: min(self.policy.probeTimeoutSec * 1000, AutoEngine.sweepTimeoutMs), keepColds: false) { [weak self] check in
                     guard let self = self else { return }
-                    if (check[heard.id] ?? -1) <= 0 {
+                    if !check.isEmpty, (check[heard.id] ?? -1) <= 0 {   // an empty answer (3.1.2) is no word on the target
                         self.schedule.fallback = true
                         self.log.warn("auto: \(heard.remark) answers the fallback and not the probe target: measuring against the fallback until the target answers again")
                     }
@@ -1056,8 +1074,10 @@ final class AutoEngine {
     /// connection and sends its first request (the cold time), up to `concurrency` at once; once every open attempt has
     /// ended — or phase1Grace after the start, whichever comes first — each open connection gets its warm request, all
     /// together (one small packet each way). A warm read that fails is tried once more on a fresh connection. The connect
-    /// times go to `colds` for the report; a line whose first request got nothing is -1.
+    /// times go to `colds` for the report; a line whose first request got nothing is -1. An EMPTY answer means nothing was
+    /// measured — the phone slept under it (3.1.2) — and a caller reads no failure from it.
     private func measureOnce(_ which: [Line], concurrency: Int, url: String, timeoutMs: Int, keepColds: Bool = true, completion: @escaping ([String: Int64]) -> Void) {
+        let began = watch()
         let slots = DispatchSemaphore(value: max(1, concurrency))
         let opened = DispatchGroup()          // phase one: every open attempt ended
         let done = DispatchGroup()            // the whole measurement
@@ -1089,6 +1109,13 @@ final class AutoEngine {
             for _ in which { go.signal() }
         }
         done.notify(queue: queue) { [weak self] in
+            // 3.1.2: the phone slept under the measurement — its time limits ran out in the dark, on lines that were never really
+            // asked. That is no measurement: the answer is empty, and every caller takes an empty answer as "nothing was measured"
+            if let self = self, self.slept(since: began) {
+                self.log.info("auto: the phone slept under a measurement of \(which.count) line(s): nothing is read from it")
+                completion([:])
+                return
+            }
             if keepColds { self?.colds.merge(cold) { _, new in new } }   // the sweep's control against the fallback target is no line's connect time
             completion(out)
         }
@@ -1236,13 +1263,14 @@ final class AutoEngine {
     /// pullKb KB of the box's blob through the line (Probe.pull): true when the line carries — every byte came, or the window (pullWinSec)
     /// ran out with bytes still coming: slow, never condemned for its speed —, false when it answers but carries nothing — the bytes
     /// stopped for stallSec, or nothing came at all —, nil when no pull was made (the budget spent, the pull off, something else
-    /// measuring). Every pull goes into the next report. Off the queue, back on it; `measuring` holds the trickle meanwhile.
+    /// measuring, or — 3.1.2 — the phone slept under it). Every pull goes into the next report. Off the queue, back on it; `measuring` holds the trickle meanwhile.
     private func pull(_ line: Line, why: String, completion: @escaping (LineReport.Pull?) -> Void) {
         let now = AutoEngine.mono()
         guard !stopped, !measuring, pullAllowed(now) else { completion(nil); return }
         pacing.pullTimes.append(now)
         measuring = true
         let want = policy.pullKb, winMs = policy.pullWinSec * 1000, idleMs = max(policy.stallSec * 1000, AutoEngine.pullIdleMinMs)
+        let began = watch()
         measureQueue.async {
             let probe = Probe(port: line.probePort, timeoutMs: winMs)
             let r = probe.pull(url: Etha.pullURL, wantKb: want, winMs: winMs, idleMs: idleMs)
@@ -1250,6 +1278,13 @@ final class AutoEngine {
             self.queue.async {
                 self.measuring = false
                 guard !self.stopped else { return }                       // a stopped engine (a reload made a new one) decides nothing more
+                // 3.1.2: the phone slept under the pull — its bytes stopped because everything did. No pull was made: nothing for the
+                // report, nothing held against the line (the hour's budget keeps the slot)
+                if self.slept(since: began) {
+                    self.log.info("auto: the phone slept under a pull through \(line.remark): nothing is read from it")
+                    completion(nil)
+                    return
+                }
                 let pull = LineReport.Pull(label: line.label, got: r.gotKb, want: want, ms: r.ms, why: why, end: r.end)
                 self.pulls.append(pull)
                 if self.pulls.count > LineReport.maxPulls { self.pulls.removeFirst(self.pulls.count - LineReport.maxPulls) }
@@ -1414,6 +1449,7 @@ final class AutoEngine {
             measureOnce([cur], concurrency: 1, url: Etha.probeFallbackURL, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] out in
                 guard let self = self else { return }
                 self.measuring = false
+                guard !out.isEmpty else { return }              // no measurement at all (3.1.2: the phone slept under it): no search begins on it
                 if let ms = out[cur.id], ms > 0 {
                     self.schedule.fallback = true
                     self.results[cur.id] = ms
