@@ -134,12 +134,17 @@ final class AutoPolicyTests: XCTestCase {
 
     func testTheBoxCanQuietTheDetectorOfThisVersion() {
         let rows = [quiet] + times(5, waiting)
-        XCTAssertEqual(AutoPolicy.default.stallOn, 1)
+        XCTAssertEqual(AutoPolicy.default.alarmOn, 1)
         XCTAssertTrue(stalled(rows, .default))
-        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=0")))
-        XCTAssertTrue(stalled(rows, AutoPolicy.parse("stallon=1")))
-        XCTAssertEqual(AutoPolicy.parse("stallon=9").stallOn, 1); XCTAssertEqual(AutoPolicy.parse("stallon=-4").stallOn, 0)
-        XCTAssertEqual(AutoPolicy.parse("stallon=x").stallOn, 1)
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("alarm=0")))
+        XCTAssertTrue(stalled(rows, AutoPolicy.parse("alarm=1")))
+        XCTAssertEqual(AutoPolicy.parse("alarm=9").alarmOn, 1); XCTAssertEqual(AutoPolicy.parse("alarm=-4").alarmOn, 0)
+        XCTAssertEqual(AutoPolicy.parse("alarm=x").alarmOn, 1)
+        // 4.0.0: `stallon` is the key of 3.1.1 and 3.1.2, which the box holds at 0 (their alarm cost customers their line): this
+        // version does not read it — the row the box sends today leaves this version's alarm on, and `alarm` alone moves it
+        XCTAssertTrue(stalled(rows, AutoPolicy.parse("stallon=0")))
+        XCTAssertTrue(stalled(rows, AutoPolicy.parse("search=15,sfetch=60,stall=3,timeout=4,stallon=0")))
+        XCTAssertFalse(stalled(rows, AutoPolicy.parse("stallon=1,alarm=0")))
         XCTAssertFalse(stalled(rows, AutoPolicy.parse("stall=10")))     // the window follows the header's `stall`, as before
         XCTAssertTrue(stalled([quiet] + times(4, waiting), AutoPolicy.parse("stall=3")))
         XCTAssertFalse(stalled([quiet] + times(3, waiting), AutoPolicy.parse("stall=3")))

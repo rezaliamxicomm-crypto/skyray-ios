@@ -114,6 +114,22 @@ public enum LineReport {
         }.sorted().joined(separator: "|")
     }
 
+    /// The user ids a fingerprint holds (each line's `scheme://<id>@host`). 4.0.0: other addresses under the same id wait
+    /// for a quiet moment (AutoCalm), but another id is another identity at the box — the id the running tunnel dials with
+    /// may be refused from that moment (the box's "new user ID", a phone given a new id) — so that change reloads the
+    /// tunnel at once. A line whose link names no id (not one of ours) adds none.
+    public static func userIds(_ fingerprint: String) -> Set<String> {
+        var ids = Set<String>()
+        for part in fingerprint.split(separator: "|") {
+            guard let scheme = part.range(of: "://") else { continue }
+            let authority = part[scheme.upperBound...].prefix { $0 != "/" && $0 != "?" && $0 != "#" }
+            guard let at = authority.lastIndex(of: "@") else { continue }
+            let id = authority[..<at]
+            if !id.isEmpty { ids.insert(String(id)) }
+        }
+        return ids
+    }
+
     /// The link's query without its volatile parts: `ech=` dropped, `extra=` re-encoded with sorted keys and without
     /// `downloadSettings.tlsSettings.echConfigList`; anything unparseable is kept as it is.
     static func stableLink(_ link: String) -> String {

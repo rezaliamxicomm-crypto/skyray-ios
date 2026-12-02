@@ -44,10 +44,12 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
    unplugged** (on power or attached to Xcode a phone does not sleep) and the tunnel's log read afterwards. It has said
    something only when the log holds a line "the phone slept under a measurement … nothing is read from it" (or "under a
    pull"): then no "did not answer its probe" stands for that same measurement. What follows it outside a search is a
-   fresh probe of the line in use, made awake and believed as before (inside a search the search's next step follows) —
-   if that probe fails (the phone's network not back in its first seconds awake) a failover and even "no line answers —
-   searching" may follow: that is no fault of this change but the open question of a settle after the wake, so note the
-   lines around it for us. Twice more: the lock
+   fresh probe of the line in use, made awake and believed as before (inside a search the search's next step follows).
+   Since 4.0.0 that probe is asked three seconds after the wake, not in its first second (the radio wakes with the
+   phone): in the log the line "the phone slept under a measurement" — or the wake itself — and the next probe of the
+   line in use are three seconds apart or more, and no "did not answer its probe" stands in the wake's first three
+   seconds. Should a failover or "no line answers — searching" still follow a wake, note the lines around it for us.
+   Twice more: the lock
    pressed a second or two after Connect (the first pass is cut), and the lock pressed while the app shows Searching
    (airplane mode on until it does, off just before the lock): picked up again, it is connected within seconds.
 5. Test again re-picks the fastest line; picking a line pins it; Auto unpins.
@@ -65,4 +67,20 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
    - Settings → "Add a subscription" and "Scan QR code": each takes a token of another account, and the app is back
      on Home with the new subscription. A token nobody has leaves the subscription as it was and says so.
    - Nowhere does the app say "code" for it (Apple's rule on codes bought elsewhere): "Paste", "Add your subscription".
-
+8. **4.0.0 — the app holds on to its line.** With the tunnel's log open afterwards (Settings → Share log), on mobile data:
+   - **Leave fast, judge slow.** Use the phone as usual for an hour (a video, Instagram, a call). Every "new connections
+     take … (failover after …)" in the log is followed, within a few seconds, by one line about the line that was left:
+     "…, just left, answers its full window (… ms): a moment, nothing is held against it" or "…, just left, is silent
+     through … ms while another line carries: it failed". After the first kind no fetch follows and the app shows
+     nothing; after the second one quiet fetch may. Nothing you were doing stops at either.
+   - **A search is said once it lasts.** Walk into a lift, or switch airplane mode on for five seconds and off again,
+     with the app on screen: the screen keeps saying Connected with its number, and the log holds "no line answers —
+     searching" and, seconds later, "a line answers again". With airplane mode on for twenty seconds the screen says
+     "Searching for a line…" from about the tenth second and Connected again after it is switched off.
+   - **Other lines wait for a quiet moment.** Ask us to change this phone's lines on the server while a video plays,
+     then open SkyRay and tap Refetch: the video goes on, and the log says "the box sent other lines of the
+     same account: they wait for a quiet moment". Stop the video and leave the phone alone for a minute, screen on: the
+     log says "the tunnel is to reload on the lines the box sent (nothing has moved for … s)" and "reload: xray
+     restarted on … lines". A change of country in the Servers box still takes effect at once, as before.
+   - **The alarm.** With the server's row as it stands (`stallon=0`) this version's stall alarm is on: a line that
+     answers but carries nothing is still left within seconds ("answers but carries nothing: the stall is real").

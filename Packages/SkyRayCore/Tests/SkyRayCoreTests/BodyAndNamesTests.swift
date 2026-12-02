@@ -37,5 +37,10 @@ final class BodyAndNamesTests: XCTestCase {
         let back = try JSONDecoder().decode(TunnelReply.self, from: try JSONEncoder().encode(reply))
         XCTAssertEqual(back, reply)
         XCTAssertEqual(try JSONDecoder().decode(TunnelReply.self, from: Data("{}".utf8)).ok, true)
+        // 4.0.0: whether the screen is to say a search crosses the wire as its own field — false is not "absent"
+        var searching = TunnelReply(); searching.searching = true; searching.searchSaid = false
+        let heard = try JSONDecoder().decode(TunnelReply.self, from: try JSONEncoder().encode(searching))
+        XCTAssertEqual(heard.searching, true); XCTAssertEqual(heard.searchSaid, false)
+        XCTAssertNil(try JSONDecoder().decode(TunnelReply.self, from: Data(#"{"searching":true}"#.utf8)).searchSaid)   // a tunnel that does not know the field
     }
 }

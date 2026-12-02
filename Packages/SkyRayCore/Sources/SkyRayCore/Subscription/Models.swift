@@ -79,6 +79,7 @@ public struct TunnelState: Codable, Equatable {
     public var xrayVersion: String?
     public var startedAt: Date?
     public var searching: Bool?           // no line answers (2.0.0)
+    public var searchSaid: Bool?          // 4.0.0: …and the screen is to say so — once the search has lasted or the link has answered and no line did (AutoCalm.shown); `searching` itself is at once, and the app's own fetches follow it
     public var latencyMs: Int64?          // the line in use's last time, -1 failed
     public var latencyAt: Date?
     public var lineReport: String?        // what Auto measured last (LineReport), for the next fetch; cleared once sent

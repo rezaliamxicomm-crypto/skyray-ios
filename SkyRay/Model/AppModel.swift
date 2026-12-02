@@ -30,8 +30,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var tunnelResults: [String: Int64] = [:]
     /// Test latency is running: the button is busy, the chip says so.
     @Published private(set) var testing = false
-    /// Auto found no line answering (the extension's state): the Searching state.
+    /// Auto found no line answering, as the screen says it: the Searching state. 4.0.0: said once the search has lasted or the
+    /// link has answered and no line did (TunnelReply.searchSaid) — most searches are the phone's own network for a few
+    /// seconds, and saying each of them made the app look as if it kept connecting and disconnecting.
     @Published private(set) var searching = false
+    /// …and as the tunnel has it, at once (TunnelReply.searching): the app's own fetches while searching, the wait for the
+    /// first latency and the country's watch follow this one.
+    private var tunnelSearching = false
     /// The box said the subscription ended (the extension's state, 2.1.2): Expired, and Renew is the way.
     @Published private(set) var expired = false
     /// The line in use's last time (ms, -1 failed, 0 none yet) and when it was measured.
@@ -209,7 +214,7 @@ final class AppModel: ObservableObject {
         case .disconnected, .invalid:
             if phase == .connecting || phase == .disconnecting { phase = .idle }
             tunnel = nil
-            searching = false; testing = false; latencyMs = 0; latencyAt = nil; outcomeKey = nil
+            searching = false; tunnelSearching = false; testing = false; latencyMs = 0; latencyAt = nil; outcomeKey = nil
             exitDown = false; exitFails = 0; exitWatchedAt = nil   // the red state belongs to a connection; the next one is judged afresh
         default:
             break
@@ -221,7 +226,7 @@ final class AppModel: ObservableObject {
     /// is every ten.
     private func pollUntilFirstLatency() async {
         for _ in 0..<10 {
-            guard isConnected, latencyAt == nil, !searching else { return }
+            guard isConnected, latencyAt == nil, !tunnelSearching else { return }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             await pollStatus()
         }
@@ -238,15 +243,16 @@ final class AppModel: ObservableObject {
     private func take(_ reply: TunnelReply) {
         tunnel = reply
         if let ms = reply.latencyMs, let at = reply.latencyAt { latencyMs = ms; latencyAt = at }   // nil until the extension measured
-        let wasSearching = searching
-        searching = reply.searching ?? false
+        let wasSearching = tunnelSearching
+        tunnelSearching = reply.searching ?? false
+        searching = tunnelSearching && (reply.searchSaid ?? true)   // 4.0.0: what the screen says; a tunnel that does not know the field: at once, as before
         expired = reply.expired ?? false
         if searching { outcomeKey = nil }
         if rateOnLatency, latencyMs > 0, let at = latencyAt, Date().timeIntervalSince(at) < 60 {
             rateOnLatency = false
             askForRating()
         }
-        if searching, !expired {   // expired: no refetch of a 403 every few minutes
+        if tunnelSearching, !expired {   // expired: no refetch of a 403 every few minutes (the tunnel's own state: the fetches begin with the search, not with its word on the screen)
             let now = ProcessInfo.processInfo.systemUptime
             if !wasSearching { searchFetch.began(now: now) }   // a search that begins right after the last one ended goes on with its pace (SearchFetch)
             if searchFetch.due(now: now), !refreshing { Task { await refetchWhileSearching() } }
@@ -374,8 +380,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// After any fetch: the screen, and the running tunnel told to reload when the lines changed (it holds the set it
-    /// started with).
+    /// After any fetch: the screen, and the running tunnel told when the lines changed (it holds the set it started with).
+    /// 4.0.0: on `.reload` the tunnel no longer reloads at once — other lines of the same account wait for a quiet moment
+    /// (PacketTunnelProvider.linesArrived); another country (`.reloadCut`) is dropped and reloaded at once, as before.
     private func afterFetch() async {
         reload()
         if store.linesChanged {
@@ -383,7 +390,7 @@ final class AppModel: ObservableObject {
             let moved = store.exitMoved      // another country (3.0.2): what the apps hold open is dropped, or it stays on the old one
             store.exitMoved = false
             if vpn.isActive {
-                AppLog.info(moved ? "the fetch brought another country: the tunnel drops what is open and reloads" : "the fetch brought other lines: the tunnel reloads")
+                AppLog.info(moved ? "the fetch brought another country: the tunnel drops what is open and reloads" : "the fetch brought other lines: the tunnel is told (4.0.0: it takes them at a quiet moment; another account or user id at once)")
                 _ = await vpn.send(moved ? .reloadCut : .reload)
                 await pollStatus()
             }
@@ -463,7 +470,7 @@ final class AppModel: ObservableObject {
     /// never while every line is dead or the subscription ended — those states have their own words.
     private func judgeExit(_ got: [String: Int64]) {
         guard let mine = exits.first(where: { $0.code == exitShown }), mine.routed, let ms = got[Self.probeURL(mine.probe)] else { return }
-        if searching || expired { exitFails = 0; return }
+        if tunnelSearching || expired { exitFails = 0; return }
         if let control = got[Self.probeURL(Etha.probeBoxIP)], control <= 0 { return }   // the line is dead, not the country: Auto is on it
         if ms <= 0 {
             exitFails += 1
@@ -597,7 +604,7 @@ final class AppModel: ObservableObject {
         clipboardTried = nil
         tunnel = nil
         phase = .idle
-        searching = false; testing = false; latencyMs = 0; latencyAt = nil; outcomeKey = nil
+        searching = false; tunnelSearching = false; testing = false; latencyMs = 0; latencyAt = nil; outcomeKey = nil
         exitDown = false; exitFails = 0; exitWaitUntil = nil; exitWatchedAt = nil
         reload()
         banner = BannerMessage(text: L("delete.done"), kind: .ok)

@@ -36,6 +36,11 @@ enum TunnelError: Error, CustomStringConvertible {
 /// will not change, three times running, ends the tunnel's own fetching for the session (the app shows what is wrong).
 /// With a line that carries none of this runs, but for one look every fifteen seconds at when the stored subscription
 /// last changed.
+///
+/// 4.0.0: other lines no longer reload the tunnel at once (linesArrived). Whatever brings them — the app's "reload", the
+/// tunnel's own fetch, a fetch nobody told the tunnel of — they are handed to the engine, which asks for the reload at a
+/// quiet moment (AutoEngine.linesWait, onTakeLines → takeWaitingLines; AutoCalm has the rule and why). Another country,
+/// another account and another user id reload at once, as before.
 final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let store = SkyRayStore.appGroup()
     private lazy var log = RingLog(url: store.tunnelLogURL)
@@ -82,6 +87,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var fetchSkips = 0
     private var peakMB = 0.0
     private var runningFingerprint: String?          // LineReport.fingerprint of the lines Xray holds: the stored set is compared with it
+    private var runningToken: String?                // 4.0.0: …and whose they are (the link's token): another account's lines do not wait
 
     // MARK: lifecycle
 
@@ -93,6 +99,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             }
             self.lines = snapshot.lines.sorted { $0.order < $1.order }
             self.runningFingerprint = LineReport.fingerprint(self.lines)
+            self.runningToken = EthaLink.token(of: snapshot.url)
             AppLog.shared = self.log                 // the shared fetch (3.1.0) writes its lines into the tunnel's log here
             self.fetching = false; self.tunnelFetches = 0; self.fetchSkips = 0; self.peakMB = 0
             self.pacing.search = SearchFetch(); self.pacing.lastSearchFetchAt = -1_000_000; self.pacing.lastFailoverFetchAt = -1_000_000; self.pacing.pullTimes = []
@@ -118,7 +125,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                         self.startHev()
                         let version = LibXrayBridge.xrayVersion()
                         self.store.updateTunnelState { $0.startedAt = Date(); $0.xrayVersion = version; $0.results = nil; $0.lastRoundAt = nil
-                                                       $0.searching = nil; $0.outage = nil; $0.failoverAt = nil; $0.latencyMs = nil; $0.latencyAt = nil; $0.expired = nil
+                                                       $0.searching = nil; $0.searchSaid = nil; $0.outage = nil; $0.failoverAt = nil; $0.latencyMs = nil; $0.latencyAt = nil; $0.expired = nil
                                                        $0.searchMark = nil; $0.peakMB = nil; $0.tunnelFetches = nil; $0.fetchSkips = nil }
                         self.log.info("tunnel up: xray \(version), fd \(fd), socks \(self.socksPort), api \(self.apiPort)")
                         self.startEngine(on: line, policy: AutoPolicy.parse(snapshot.info.autoPolicy), hint: Hint.parse(snapshot.info.hint))
@@ -147,7 +154,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             if hevUp { self.hev.stop() }      // hev's quit waits for ever when hev has already ended (its event fds are closed)
             try? LibXrayBridge.stopXray()
             self.active = nil
-            self.store.updateTunnelState { $0.activeLineId = nil; $0.startedAt = nil; $0.searching = nil; $0.outage = nil; $0.latencyMs = nil }
+            self.store.updateTunnelState { $0.activeLineId = nil; $0.startedAt = nil; $0.searching = nil; $0.searchSaid = nil; $0.outage = nil; $0.latencyMs = nil }
             self.log.info("tunnel down: reason \(reason.rawValue)")
             completionHandler()
         }
@@ -277,6 +284,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         engine.onWantFetch = { [weak self] reason in self?.tunnelFetch(reason: reason) }   // 3.1.0: no line answers, or a dead line was left
         engine.networkDown = !pathWasSatisfied                                            // 3.1.1: an engine made while the phone has no network knows it
         engine.onMeasured = { [weak self] in self?.notePeak() }                           // after many lines at once: the footprint, for the peak
+        engine.onTakeLines = { [weak self] in self?.queue.async { self?.takeWaitingLines() } }   // 4.0.0: the moment for the lines that wait — after the engine's own step has ended
         self.engine = engine
         engine.start()
         if asleep { engine.pause() }                                                      // made while the phone sleeps (a fetch that was out brought lines): its clock starts at the wake
@@ -392,9 +400,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         log.warn("fetch: the tunnel no longer fetches by itself in this session — \(why): left to the app")
     }
 
-    /// The tunnel's fetch ended: the engine paces its next call by whether the box answered; other lines → Xray reloads on them
-    /// (the engine that starts measures the new ones first); the same lines → the engine reads the fresh advice and, while it
-    /// is still searching, measures every line once more (AutoEngine.confirm).
+    /// The tunnel's fetch ended: the engine paces its next call by whether the box answered. Other lines (4.0.0): they wait in
+    /// the engine (linesArrived) — and since the link has just answered, an engine that is searching looks at the lines it holds
+    /// once more and has the new ones taken at once when none answers (AutoEngine.confirm); until 3.1.2 Xray reloaded on them
+    /// here. The same lines → the engine reads the fresh advice and, while it is still searching, measures every line once more.
     private func tunnelFetched(reason: String, outcome: FetchOutcome) {
         fetching = false
         fetchTask = nil
@@ -420,8 +429,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 guard !asleep else { log.info("fetch (\(reason)): the box sent other lines; the phone sleeps: loaded when it wakes"); return }
                 let cut = store.exitMoved
                 store.linesChanged = false; store.exitMoved = false   // done here: the app has nothing left to tell the tunnel when it opens
-                log.info("fetch (\(reason)): the box sent other lines: reloading on them")
-                reloadLines(cut: cut)
+                // 4.0.0: they wait for a quiet moment (or reload now: another country, account or user id); the engine that lives on
+                // reads the fresh advice, and its own call is answered — in a search, the look at the lines it holds follows
+                if !linesArrived(cut: cut, from: "fetch (\(reason))") { engine?.onFetched(own: true) }
             } else {
                 engine?.onFetched(own: true)                    // the answer to the engine's own call (3.1.2: it counts from when that call was made)
             }
@@ -468,7 +478,55 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         storedDiffersSince = nil
         let cut = store.exitMoved
         store.linesChanged = false; store.exitMoved = false
-        log.info("the stored lines are not the ones the tunnel holds (a fetch nobody told it of): reloading on them")
+        linesArrived(cut: cut, from: "the stored lines are not the ones the tunnel holds (a fetch nobody told it of)")
+    }
+
+    /// 4.0.0 — other lines have come: the app's fetch (its "reload"), the tunnel's own, or one nobody told the tunnel of. Until
+    /// 3.1.2 the tunnel reloaded on them at once: new connections failed for the second or two Xray took, the engine began anew,
+    /// the screen said "Connecting…" — in the middle of whatever the customer was doing, and after every line the phone had
+    /// reported as failed. Now only what cannot wait reloads here: another country (`cut` — what is open must not stay where it
+    /// was opened), another account or another user id (the box may refuse the old id from that moment), or no engine to judge
+    /// the moment. Other lines of the same account are handed to the engine (AutoEngine.linesWait), which asks for the reload
+    /// at a quiet moment (onTakeLines → takeWaitingLines). → true when the tunnel has reloaded here.
+    @discardableResult
+    private func linesArrived(cut: Bool, from: String) -> Bool {
+        guard !cut, let engine = engine, let running = runningFingerprint,
+              let snapshot = store.loadSnapshot(), !snapshot.lines.isEmpty else {
+            log.info("\(from): \(cut ? "another country: " : "")reloading on the lines stored")
+            reloadLines(cut: cut)
+            return true
+        }
+        let stored = LineReport.fingerprint(snapshot.lines.sorted { $0.order < $1.order })
+        // what the file holds has been looked at now, whoever brought it: the look every fifteen seconds has nothing left to find
+        snapshotLookedAt = snapshotModified(); storedDiffersSince = nil
+        if stored == running {                                   // the set went and came back between two fetches
+            log.info("\(from): the lines stored are the ones the tunnel holds: nothing to take")
+            engine.linesSettled()
+            return false
+        }
+        if EthaLink.token(of: snapshot.url) != runningToken || LineReport.userIds(stored) != LineReport.userIds(running) {
+            log.info("\(from): another account or another user id: reloading on its lines now")
+            reloadLines()
+            return true
+        }
+        log.info("\(from): the box sent other lines of the same account: they wait for a quiet moment")
+        engine.linesWait()
+        return false
+    }
+
+    /// 4.0.0: the engine says the moment has come for the lines that wait — nothing has moved through the tunnel for a while,
+    /// or it is searching and they are the way out. Not while a fetch of the tunnel's own is out (what it brings is looked at
+    /// when it ends) and not asleep: the engine asks again. A country that moved meanwhile is dropped with the reload, as ever.
+    private func takeWaitingLines() {
+        guard !stopping, !asleep, !fetching, let engine = engine else { return }
+        guard let running = runningFingerprint, let snapshot = store.loadSnapshot(), !snapshot.lines.isEmpty else { engine.linesSettled(); return }
+        if LineReport.fingerprint(snapshot.lines.sorted { $0.order < $1.order }) == running, !store.exitMoved {
+            log.info("the lines that waited are the ones the tunnel holds again: nothing to take")
+            engine.linesSettled()
+            return
+        }
+        let cut = store.exitMoved
+        store.linesChanged = false; store.exitMoved = false
         reloadLines(cut: cut)
     }
 
@@ -493,11 +551,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private func reloadLines(cut: Bool = false) {
         guard let snapshot = store.loadSnapshot(), !snapshot.lines.isEmpty else { log.warn("reload: no subscription"); return }
         let fresh = snapshot.lines.sorted { $0.order < $1.order }
-        let linesBefore = lines, activeBefore = active, portsBefore = probePorts
+        let linesBefore = lines, activeBefore = active, portsBefore = probePorts, tokenBefore = runningToken
         var keep = fresh.first { $0.id == engine?.current } ?? fresh.first { $0.id == active?.id } ?? fresh[0]
         engine?.stop(); engine = nil
         lines = fresh
         runningFingerprint = LineReport.fingerprint(fresh)
+        runningToken = EthaLink.token(of: snapshot.url)
         snapshotLookedAt = snapshotModified(); storedDiffersSince = nil   // this is the set the file holds: nothing left to compare
         // a line that is gone gives its probe port back (3.1.0): a port handed out again must not meet its old owner when that
         // line returns — two inbounds on one port, and Xray would not start
@@ -524,6 +583,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             lines = linesBefore
             probePorts = portsBefore
             runningFingerprint = LineReport.fingerprint(linesBefore)
+            runningToken = tokenBefore
             try? LibXrayBridge.stopXray()
             do {
                 try startXray(on: old)
@@ -537,7 +597,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
         if hevDown { startHev() }
         reasserting = false
-        store.updateTunnelState { $0.results = nil; $0.lastRoundAt = nil; $0.searching = nil; $0.expired = nil }
+        store.updateTunnelState { $0.results = nil; $0.lastRoundAt = nil; $0.searching = nil; $0.searchSaid = nil; $0.expired = nil }
         startEngine(on: keep, policy: AutoPolicy.parse(snapshot.info.autoPolicy), hint: Hint.parse(snapshot.info.hint))
         notePeak()
         queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.notePeak() }   // the new Xray's first second, the old one's last
@@ -663,7 +723,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 }
             case "reload":
                 self.refusals = 0; self.fetchOff = nil      // the app's fetch was answered with lines: the tunnel may fetch by itself again
-                self.reloadLines()
+                self.linesArrived(cut: false, from: "the app's fetch")   // 4.0.0: other lines wait for a quiet moment; another account or user id reloads now
                 answer()
             case "reloadCut":   // another country (3.0.2): what the apps hold open is dropped with the reload
                 self.refusals = 0; self.fetchOff = nil
@@ -711,6 +771,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         r.switchedAt = state.switchedAt
         r.xrayVersion = state.xrayVersion
         r.searching = state.searching
+        r.searchSaid = state.searchSaid
         r.outage = state.outage
         r.failoverAt = state.failoverAt
         r.expired = state.expired

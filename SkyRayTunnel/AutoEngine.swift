@@ -76,6 +76,24 @@ import SkyRayXray
 ///   - the box's word that the subscription ended (a signed 403 on the app's fetch, onExpired): nothing is probed until a
 ///     fetch answers again (onFetched; a renewal is the same link), the state says "expired".
 ///
+///   - 4.0.0 — what keeps a phone on its line (AutoCalm has the field's figures behind it; the Android engine holds the same
+///     rules). Where the lines above say otherwise, this holds:
+///       · leave fast, judge slow: a failover still moves new connections within failoverMs, but the line left is no longer
+///         held as failed on that window's word. When the line taken has answered and carried (the phone's own network works),
+///         the line left is asked once more, alone, with the full window (judge): silent then, it failed — held, reported as
+///         "failover", the quiet fetch; answering, it was a moment — nothing held, reported as "stall", no fetch. A line whose
+///         own bytes stopped in a pull needs no second question; a proof the phone slept under asks none (nothing is held);
+///       · nothing answers is not yet "the lines failed": a search begins as before, but the line in use goes into its first
+///         report as a note, held as failed only when its bytes stopped (silent); the app is told of the search at once (its
+///         own fetches follow it) and the SCREEN once it has lasted searchShownAfter or the link has answered and no line has
+///         (TunnelState.searchSaid);
+///       · other lines wait for a quiet moment: the provider no longer reloads on another set at once (PacketTunnelProvider.
+///         linesArrived) — it hands them to this engine (linesWait), which asks for the reload (onTakeLines) after quietApply
+///         without a byte, or in a search once the link has answered and no line of the set held does (confirm), or once the
+///         search has lasted pendingInSearch. Another country, another account or another user id reloads at once, as before;
+///       · after a wake the first probe waits wakeSettle: the radio wakes with the phone (the question 3.1.2 left open);
+///       · the stall alarm has a key of its own, `alarm` (AutoPolicy.alarmOn): the box holds `stallon` at 0 for 3.1.1 and 3.1.2.
+///
 /// Nobody picks a line by hand any more (2.0.0): the customer sees no line name, only the latency.
 /// All state lives on the provider's queue; the measurements themselves run off it and come back to it.
 /// What outlives an engine (3.1.0): the tunnel reloads on other lines and makes a new engine, and the pace of a search's calls —
@@ -157,6 +175,11 @@ final class AutoEngine {
     private var confirmSince: SleepWatch?          // 3.1.2: …and since when that answer stands: one from before a sleep says nothing of the phone's network now
     private var fetchSince: SleepWatch?            // 3.1.2: when the engine's own call was made — its answer may have come before a sleep and be handed over after it
     private var markedAt: Double = -1_000_000      // when the search's mark was last written
+    private var linesPending = false               // 4.0.0: other lines have come and the tunnel still runs on the ones it started with — they wait for a quiet moment (AutoCalm.applyNow)
+    private var takeAskedAt: Double = -1_000_000   // …and when the provider was last asked to reload on them (it cannot while a fetch of its own is out)
+    private var searchSaid = false                 // 4.0.0: the screen has been told of this search (AutoCalm.shown; TunnelState.searchSaid)
+    /// 4.0.0: the moment has come for the lines that wait — the provider reloads on them, and this engine is replaced by the reload.
+    var onTakeLines: (() -> Void)?
     /// A measurement of many lines at once has ended (the sweep, the confirmation, the new lines): the provider reads the footprint.
     var onMeasured: (() -> Void)?
     /// The phone's own network is gone (the tunnel's path monitor; 3.1.1). Nothing is decided on it here: every report made
@@ -212,6 +235,8 @@ final class AutoEngine {
     private static let pullIdleMinMs = 4_000              // a pull's bytes may pause this long whatever stallSec says (the box may send 3: the alarm, not the proof)
     private static let pullFailedFor: Double = 60         // a line whose pull failed is not believed by its HEAD for this long
     private static let failoverFetchGap: Double = 600     // one quiet fetch after a failover, at most one in ten minutes
+    private static let wakeSettle: Double = 3             // 4.0.0: the first probe after a wake waits this long — the radio wakes with the phone
+    private static let takeAskGap: Double = 5             // 4.0.0: the provider is asked for the lines that wait at most this often
 
     init(queue: DispatchQueue, store: SkyRayStore, log: RingLog, lines: [Line], policy: AutoPolicy, apiPort: Int, current: String,
          network: String, hint: Hint?, pacing: FetchPacing, traffic: @escaping () -> (up: Int64, down: Int64),
@@ -311,10 +336,56 @@ final class AutoEngine {
         } else {
             schedule.wake(now: now)
         }
+        settleAfterWake(now)
+    }
+
+    /// 4.0.0: what a wake has made due is due wakeSettle later, not in the wake's first second. The radio wakes with the phone,
+    /// and a probe begun before it is up measures the radio: its failure was a failover, or a search, built on nothing. (3.1.2
+    /// took what the phone slept under out of the count and left this open: the probe that follows the wake was asked at once.)
+    private func settleAfterWake(_ now: Double) {
+        let at = now + AutoEngine.wakeSettle
+        if let c = schedule.currentDueAt, c < at { schedule.currentDueAt = at }
+        if let n = schedule.nextProbeAt, n < at { schedule.nextProbeAt = at }
     }
 
     /// The app asked for the status: its chip is on screen, the line in use is kept fresh for it.
     func noteWatched() { watchedAt = AutoEngine.mono() }
+
+    /// 4.0.0: other lines have come from the box — the app's fetch, the tunnel's own, one nobody told the tunnel of — and the
+    /// tunnel still runs on the ones it started with. Until 3.1.2 it reloaded on them at once, in the middle of whatever the
+    /// customer was doing. They wait: the set held goes on working, and the tick asks for the reload at a quiet moment
+    /// (AutoCalm.applyNow) — or, in a search, when the link has answered and no line of the set held does (the provider and the
+    /// app both follow this call with onFetched, which asks for that look: confirm).
+    func linesWait() {
+        guard !stopped, !linesPending else { return }
+        linesPending = true
+        log.info("auto: the box sent other lines; the tunnel takes them at a quiet moment")
+    }
+
+    /// 4.0.0: nothing waits any more — the set stored is the one the tunnel holds again, or there is none to take.
+    func linesSettled() { linesPending = false }
+
+    /// 4.0.0: the moment for the lines that wait. The provider reloads on them and this engine is replaced (its stop() leaves the
+    /// search's mark and pace when it is searching: the engine that starts measures the new lines first). The provider cannot
+    /// while a fetch of its own is out: then the lines go on waiting, and it is asked again takeAskGap later.
+    private func takeLines(_ why: String) {
+        guard linesPending, !stopped, let take = onTakeLines else { return }
+        takeAskedAt = AutoEngine.mono()
+        log.info("auto: the tunnel is to reload on the lines the box sent (\(why))")
+        take()
+    }
+
+    /// How long this search has gone on — from its own beginning, across a reload on other lines (AutoSchedule.searchingSince).
+    private func searchingFor(_ now: Double) -> Double { schedule.searchingSince.map { max(0, now - $0) } ?? 0 }
+
+    /// 4.0.0: the screen is told of the search (TunnelState.searchSaid) — it has lasted, or the link has answered and no line did.
+    /// The chip, which kept its last number meanwhile, follows.
+    private func saySearch() {
+        guard searching, !searchSaid else { return }
+        searchSaid = true
+        store.updateTunnelState { $0.searchSaid = true }
+        tellLatency()
+    }
 
     /// Wi-Fi ↔ mobile (or the path back after a gap): what was measured no longer holds. Another network's memory takes
     /// over intact — a line it holds as failed is left for its known-good one at once —; the same network coming back
@@ -394,6 +465,8 @@ final class AutoEngine {
         let watched = now - watchedAt < AutoEngine.watchedFor
         if searching {
             markSearching(true)                                 // every markEvery: whichever fetch brings other lines, the engine after this one knows which are new
+            // 4.0.0: a search that has lasted is said on the screen now (most are the phone's own network for a few seconds)
+            if !searchSaid, AutoCalm.shown(searchingFor: searchingFor(now), confirmed: pacing.search.confirmed) { saySearch() }
             // a search's calls (3.1.0), whether a measurement is out or not: paced by their outcome; after the first ten minutes only
             // while the app is on screen (then the app makes them) or once in SearchFetch.idleEvery — a phone with no way out at all
             // does not dial every minute for hours. Traffic is not asked: the fetch's own lookups may count as traffic here.
@@ -418,15 +491,22 @@ final class AutoEngine {
                     confirm(lookOnly: stale)
                     return
                 }
-                if held { confirm(); return }
+                // 4.0.0: …and with other lines waiting, the look decides whether they are taken now (confirmed)
+                if held || linesPending { confirm(lookOnly: stale); return }
             }
+        }
+        // 4.0.0: other lines wait until nothing would be held up by taking them — no byte for a while, or a search that has gone on
+        if linesPending, now - takeAskedAt >= AutoEngine.takeAskGap,
+           AutoCalm.applyNow(searchingFor: searching ? searchingFor(now) : nil, sinceTraffic: now - lastTrafficAt, confirmedNone: false) {
+            takeLines(searching ? "no line has answered for \(Int(searchingFor(now))) s" : "nothing has moved for \(Int(now - lastTrafficAt)) s")
+            return
         }
         // the stall detector: judged at the newest sample's own time
         if !searching, now >= stallQuietUntil, let judgedAt = stallSamples.last?.at, policy.stalled(stallSamples, now: judgedAt) {
-            // …and once more by the policy the last fetch brought, so that the box's word reaches a tunnel that stays up: `stallon` 0
+            // …and once more by the policy the last fetch brought, so that the box's word reaches a tunnel that stays up: `alarm` 0
             // rests the detector a minute (the stored policy is not read every second), a longer `stall` is simply waited out
             let live = AutoPolicy.parse(store.loadSnapshot()?.info.autoPolicy)
-            if live.stallOn <= 0 {
+            if live.alarmOn <= 0 {
                 stallQuietUntil = now + AutoEngine.stallFalseAlarmRest
             } else if live.stalled(stallSamples, now: judgedAt) {
                 forgiveStall()                     // what waited has been taken note of: whatever is found now, it is not judged again
@@ -606,8 +686,10 @@ final class AutoEngine {
     /// The failover (3.1.0): the line in use and up to three backups in other ranges probed together within failoverMs. The
     /// line in use answering: nothing moves, the alarm rests a minute — after a stall it is pulled first (a line the network
     /// has soft-killed answers a HEAD and carries nothing). It failing and a backup answering: new connections move at once
-    /// to the fastest that answered, and only then is the old line held as failed; the line taken is pulled, and left for
-    /// the next that answered when it carries nothing. No backup answering: every line at once (sweep). The short window
+    /// to the fastest that answered; the line taken is pulled, and left for the next that answered when it carries nothing;
+    /// and only then is the line left judged — asked once more with the full window, and held as failed when it is silent
+    /// again (4.0.0, judge: until 3.1.2 it was held as failed at the move, on the short window's word, and five in six of
+    /// the lines left so answered again within the hour). No backup answering: every line at once (sweep). The short window
     /// itself condemns nobody — answers are kept, failures not. `currentFailed`: the line in use is already known to have
     /// failed (a probe, or a pull): not probed again here. `pullFailedToo`: it was a pull that failed — the line answers and
     /// carries nothing, so an answer of it counts for nothing for a minute.
@@ -616,7 +698,7 @@ final class AutoEngine {
         if pullFailedToo { pullFailedAt[cur.id] = AutoEngine.mono() }
         let backups = backupsFor(cur)
         let which: [Line] = (currentFailed ? [] : [cur]) + backups
-        if which.isEmpty { condemn(cur.id); updateSearching(force: true); return }
+        if which.isEmpty { silent(cur); updateSearching(force: true); return }
         measuring = true
         measureOnce(which, concurrency: which.count, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: policy.failoverMs) { [weak self] out in
             guard let self = self else { return }
@@ -687,11 +769,13 @@ final class AutoEngine {
     /// pull failed within the last minute is passed over. `completion(true)` when a line was taken: the box is told (the report,
     /// one quiet fetch).
     ///
-    /// `curAlive` false — the line in use has just failed: the move comes first (new connections are better off on a line that
-    /// answers than on one that does not, for the second or three the pull takes), the old line is held as failed at the first
-    /// move, and the line taken is then pulled (2.1.2: a line that answers a HEAD may carry nothing); one that carries nothing is
-    /// held as failed and the next takes over. When none carries, new connections go back to the line they came from, so that
-    /// `current` is the line the caller knows.
+    /// `curAlive` false — the line in use has just missed its window: the move comes first (new connections are better off on a
+    /// line that answers than on one that does not, for the second or three the pull takes), and the line taken is then pulled
+    /// (2.1.2: a line that answers a HEAD may carry nothing); one that carries nothing is held as failed and the next takes over.
+    /// When none carries, new connections go back to the line they came from, so that `current` is the line the caller knows.
+    /// 4.0.0 — the line left is judged only now, when a line has answered and carried and the phone's own network is therefore
+    /// known to work (judge): silent through the full window, it failed (held, "failover", the quiet fetch); answering, it was
+    /// a moment (nothing held, "stall", no fetch). Its own bytes having stopped in a pull is proof enough without it.
     /// `curAlive` true — the line in use still answers: the proof first, then the move (as before 3.1.0); nothing is held against
     /// the line in use, and nothing moves unless a line is proved to carry (no pull to make — the hour's budget — means no move).
     /// `moved`: a line has been taken and left already in this walk.
@@ -716,7 +800,7 @@ final class AutoEngine {
                     self.moveToFirstThatCarries(cur: cur, answered: rest, why: why, curAlive: true, moved: moved, completion: completion)
                     return
                 }
-                self.failoverDone()
+                self.failoverDone(failed: false)                 // the line left still answers: nothing is held against it
                 completion(true)
             }
             return
@@ -725,7 +809,6 @@ final class AutoEngine {
             moveToFirstThatCarries(cur: cur, answered: rest, why: why, curAlive: false, moved: moved, completion: completion)
             return
         }
-        if !moved { condemn(cur.id) }
         pull(alt, why: "w") { [weak self] got in
             guard let self = self else { return }
             if got.pull?.carries == false {                     // it answers but carries nothing: not it, the next one (no pull made, or slept under: the move stands)
@@ -734,19 +817,63 @@ final class AutoEngine {
                 self.moveToFirstThatCarries(cur: cur, answered: rest, why: why, curAlive: false, moved: true, completion: completion)
                 return
             }
-            self.failoverDone()
-            completion(true)
+            // 4.0.0 — leave fast, judge slow: a line has answered and carried, so the phone's own network works at this moment; the
+            // line left is held as failed only when its own bytes stopped, or when it is silent through a full window now
+            self.judge(cur, proofSlept: got.sleptUnder) { [weak self] failed in
+                guard let self = self else { return }
+                if failed { self.condemn(cur.id) }
+                self.failoverDone(failed: failed)
+                completion(true)
+            }
         }
     }
 
-    /// A failover has put new connections on a line that carries: the decision's clock, the report, the app's notice, the quiet fetch.
-    private func failoverDone() {
+    /// 4.0.0 — leave fast, judge slow. New connections have just left `line` on a short window's word, and the line taken has
+    /// answered and carried: the phone's own network works at this moment. `line` is asked once more, alone, with the full
+    /// window. `completion(true)`: it failed — silent through the full window while another line carries, or its own bytes had
+    /// stopped in a pull (no second question then). `completion(false)`: it answers — a moment, not a failure; its answer is
+    /// kept, and a failure its last probe left on it is gone. Nothing is held against it either where nothing can be known:
+    /// the proof was slept under (`proofSlept`, 3.1.2), the phone sleeps, or it sleeps under this measurement.
+    private func judge(_ line: Line, proofSlept: Bool, completion: @escaping (Bool) -> Void) {
+        if pullFailedNow(line.id) { completion(true); return }
+        guard !proofSlept, !paused, !measuring, !stopped else { completion(false); return }
+        measuring = true
+        let window = policy.probeTimeoutSec * 1000
+        measureOnce([line], concurrency: 1, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: window) { [weak self] out in
+            guard let self = self else { return }
+            self.measuring = false
+            guard !self.stopped else { return }
+            guard let out = out else { completion(false); return }   // slept under (3.1.2): no verdict
+            let alive = self.answers(out, line.id)
+            if alive { self.record(out, which: [line], condemn: false) }
+            self.log.info("auto: \(line.remark), just left, " + (alive ? "answers its full window (\(out[line.id] ?? 0) ms): a moment, nothing is held against it"
+                                                                      : "is silent through \(window) ms while another line carries: it failed"))
+            completion(!alive)
+        }
+    }
+
+    /// 4.0.0 — nothing answers is not yet "the lines failed". The search that begins now says in its first report that the line
+    /// in use is silent, as it always did (the box must hear that the phone searches) — but the phone's own memory holds a
+    /// failure against it only when its own bytes stopped in a pull: no answer from any line is the phone's network far more
+    /// often than its lines, and which it was is found out when the link answers (confirm). A failure already held — its
+    /// full-window probe failed — stays held. Nothing goes to the chip: a search not yet said on the screen keeps its number.
+    private func silent(_ cur: Line) {
+        if pullFailedNow(cur.id) { condemn(cur.id); return }
+        if results[cur.id] != -1 { noted.insert(cur.id) }       // a note for the report, not a failure — one already held stays held
+        results[cur.id] = -1
+        probedSinceReport.insert(cur.id)
+    }
+
+    /// A failover has put new connections on a line that carries: the decision's clock, the report, and — when the line left
+    /// `failed` its full window (4.0.0) — the app's notice and the quiet fetch. A line that only had a moment is no news: the
+    /// report says "stall", under which the box counts no failure, and nothing is fetched.
+    private func failoverDone(failed: Bool) {
         decision.moved(now: AutoEngine.mono())
-        report(trigger: "failover", switched: true)
-        store.updateTunnelState { $0.failoverAt = Date() }
+        report(trigger: AutoCalm.moveTrigger(oldLineFailed: failed), switched: true)
+        if failed { store.updateTunnelState { $0.failoverAt = Date() } }
         store.saveLineHealth(health, on: network)
         if searching { updateSearching() }                      // a failover started inside a search took a line that answers: the search is over
-        askFailoverFetch()
+        if failed { askFailoverFetch() }
     }
 
     /// The lines of one measurement of "every line": the line in use and the ones just tried first, maxAtOnce at most (a
@@ -768,9 +895,9 @@ final class AutoEngine {
     ///   - the line in use answers in this longer window: after a stall it is pulled like in the failover — it stays when it
     ///     carries; otherwise it is left only for a FASTER line that is proved to carry first;
     ///   - it does not answer: the fastest line that does takes new connections, pulled after the move;
-    ///   - nothing answers on either target: the line in use is held as failed and Searching begins. No failure of this
-    ///     measurement is held against a line or reported: nothing here says whether the lines or the phone's own network
-    ///     failed (confirm finds that out).
+    ///   - nothing answers on either target: Searching begins, the line in use named in its first report (silent: held as
+    ///     failed only when its own bytes stopped — 4.0.0). No failure of this measurement is held against a line or
+    ///     reported: nothing here says whether the lines or the phone's own network failed (confirm finds that out).
     private func sweep(cur: Line, tried: [Line], reason: String) {
         guard !measuring, !stopped else { return }
         measuring = true
@@ -816,7 +943,7 @@ final class AutoEngine {
             let alive = control.filter { answers(fb, $0.id) }.sorted { (fb[$0.id] ?? Int64.max) < (fb[$1.id] ?? Int64.max) }
             moveToFirstThatCarries(cur: cur, answered: alive, why: why, curAlive: false) { [weak self] moved in
                 guard let self = self, !moved else { return }
-                self.condemn(cur.id)
+                self.silent(cur)
                 self.updateSearching(force: true, swept: true)
             }
             return
@@ -859,7 +986,7 @@ final class AutoEngine {
         }
         moveToFirstThatCarries(cur: cur, answered: alive, why: why, curAlive: false) { [weak self] moved in
             guard let self = self, !moved else { return }
-            self.condemn(cur.id)
+            self.silent(cur)
             self.updateSearching(force: true, swept: true)
         }
     }
@@ -897,7 +1024,7 @@ final class AutoEngine {
             self.measuring = false
             self.onMeasured?()
             if sleptUnder { return }                            // no look was had: the box is told nothing; the link's next answer is the next moment
-            self.confirmed(all: all, control: control, out: out, fb: fb, told: told)
+            self.confirmed(all: all, control: control, out: out, fb: fb, told: told, lookOnly: lookOnly)
         }
         measureOnce(all, concurrency: all.count, url: onFallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: window) { r in
             if let r = r { out = r } else { sleptUnder = true }
@@ -913,7 +1040,8 @@ final class AutoEngine {
 
     /// The confirmation's measurement has come back. `told`: the box has been told in this search already — then this was only a
     /// look for lines that came back (a phone put away, past the steps' ten minutes).
-    private func confirmed(all: [Line], control: [Line], out: [String: Int64], fb: [String: Int64], told: Bool) {
+    /// `lookOnly`: the link's answer is from before a sleep (3.1.2) — lines that wait are not taken on its word either (4.0.0).
+    private func confirmed(all: [Line], control: [Line], out: [String: Int64], fb: [String: Int64], told: Bool, lookOnly: Bool) {
         guard !stopped, !paused, searching else { return }       // (since 3.1.2 a measurement the phone slept under never comes here, and one that does ended awake: `paused` is kept as it stood)
         var seen = out
         var among = all
@@ -931,8 +1059,16 @@ final class AutoEngine {
             updateSearching()                                    // the search is over: forgiven, reported
             return
         }
+        // 4.0.0: the link answers, no line of the set held does, and the box has already sent others: they are taken now — the
+        // phone's own network is alive, so it is the lines
+        let now = AutoEngine.mono()
+        if linesPending, !lookOnly, AutoCalm.applyNow(searchingFor: searchingFor(now), sinceTraffic: now - lastTrafficAt, confirmedNone: true) {
+            takeLines("the link answers and none of the \(all.count) lines held does")
+            return
+        }
         if told { return }
         pacing.search.noteConfirmed()                            // spent by a report that is made — not by a confirmation that found a line (which may yet carry nothing)
+        saySearch()                                              // 4.0.0: it is the lines, not the phone's network: the screen is told now
         record(out, which: all, condemn: false, note: true)      // nothing held against a line; every one of them goes into this report
         report(trigger: "search", switched: false)
         log.warn("auto: the link answers and none of \(all.count) lines does: the box is told that every line failed")
@@ -1188,7 +1324,7 @@ final class AutoEngine {
                 // network change's settle: the pass that follows it probes the line in use at the settle's end
                 let now = AutoEngine.mono()
                 let settling = self.schedule.lastNetworkAt.map { now - $0 < AutoEngine.networkSettle } ?? false
-                if !self.paused, !self.searching, !settling { self.schedule.wake(now: now) }
+                if !self.paused, !self.searching, !settling { self.schedule.wake(now: now); self.settleAfterWake(now) }   // 4.0.0: …a moment later: the radio wakes with the phone
                 completion(nil)
                 return
             }
@@ -1509,6 +1645,7 @@ final class AutoEngine {
     private func tellLatency() {
         let latest = results[current] ?? 0
         if latest <= 0, !firstReading { return }   // before the first answer after Connect the chip stays "Connecting…", whatever a probe did (2.1.1)
+        if latest <= 0, searching, !searchSaid { return }   // 4.0.0: a search not yet said on the screen (saySearch) keeps the chip's last number too
         let ms = AutoDecision.steady(recentCurrent, latest: latest, now: AutoEngine.mono(), window: AutoEngine.steadyWindow)   // the best recent reading (2.1.3)
         store.updateTunnelState { $0.latencyMs = ms; $0.latencyAt = Date() }
     }
@@ -1572,9 +1709,9 @@ final class AutoEngine {
 
     private func enterSearching(_ on: Bool, swept: Bool = false) {
         searching = on
+        searchSaid = false
         let outage = on && (hint?.outage ?? false)
         log.info(on ? "auto: no line answers — searching\(outage ? " (the box says this network blocks every line right now)" : "")" : "auto: a line answers again")
-        store.updateTunnelState { $0.searching = on; $0.outage = outage }
         let now = AutoEngine.mono()
         if on {
             searchSteps = 0
@@ -1585,6 +1722,13 @@ final class AutoEngine {
             // ten-minute rules (the steps', the calls') count from its own beginning
             pacing.search.began(now: now)
             schedule.searchingBegan(now: now, firstAt: swept ? now + AutoEngine.searchFirstStep : nil, since: pacing.search.beganAt)   // every line has just been measured: the first step a few seconds on
+            // 4.0.0: the App Group is told once the search's clock is set. `searching` at once — the app's own fetches follow it —;
+            // `searchSaid`, what the screen says, once the search has lasted or is confirmed (one that goes on across a reload is
+            // said at once): most searches are the phone's own network for a few seconds, and saying each of them made the app
+            // look as if it kept connecting and disconnecting
+            searchSaid = AutoCalm.shown(searchingFor: searchingFor(now), confirmed: pacing.search.confirmed)
+            let said = searchSaid
+            store.updateTunnelState { $0.searching = true; $0.outage = outage; $0.searchSaid = said }
             markSearching(true, force: true)
             report(trigger: "search", switched: false)         // names the line in use, as before 3.1.0: whether it is the lines or the phone's network is not known yet (confirm)
             let watched = now - watchedAt < AutoEngine.watchedFor
@@ -1592,6 +1736,7 @@ final class AutoEngine {
                 askFetch("search", now: now)                   // the report is in the App Group: the fetch carries it
             }
         } else {
+            store.updateTunnelState { $0.searching = false; $0.outage = false; $0.searchSaid = nil }
             // 3.1.1: what the apps asked in vain while no line answered still waits; the line that answers again is not judged by it
             forgiveStall()
             stallQuietUntil = max(stallQuietUntil, now + AutoEngine.stallAfterSwitch)
