@@ -103,6 +103,8 @@ import SkyRayXray
 ///       · in a search the lines that wait are the rescue: they are left waiting only for a line of the set held that is proved
 ///         to carry (heldLineCarriesOrTakeNew) — a probe's answer is not that;
 ///       · after a wake the first probe waits wakeSettle: the radio wakes with the phone (the question 3.1.2 left open);
+///       · the box's way back (AutoPolicy.calm, the key `calm`): each of the three rules that change what the engine does — the
+///         judge, the second look, the lines that wait — can be taken back from the box within the hour, without a release;
 ///       · the stall alarm has a key of its own, `alarm` (AutoPolicy.alarmOn), and ships OFF: the box turns it on for this version
 ///         alone when it is to be tried (it holds `stallon` at 0 for 3.1.1 and 3.1.2). Everything above holds with it on or off —
 ///         the failover is set off by a failed probe of the line in use as well, as in every version.
@@ -202,6 +204,7 @@ final class AutoEngine {
     private var markedAt: Double = -1_000_000      // when the search's mark was last written
     private var linesPending = false               // 4.0.0: other lines have come and the tunnel still runs on the ones it started with — they wait for a quiet moment (AutoCalm.applyNow)
     private var takeAskedAt: Double = -1_000_000   // …and when the provider was last asked to reload on them (it cannot while a fetch of its own is out)
+    private var waitAskedAt: Double = -1_000_000   // 4.0.0: when the stored policy was last asked whether lines are to wait at all (`calm`)
     private var searchSaid = false                 // 4.0.0: the screen has been told of this search (AutoCalm.shown; TunnelState.searchSaid)
     // 4.0.0: when THIS search was entered, on the engine's clock. The ten-minute gate counts from the search's first beginning
     // (AutoSchedule.searchingSince: a search resumed within two minutes of the last one's end is the same search to the box's
@@ -544,6 +547,12 @@ final class AutoEngine {
            AutoCalm.applyNow(searchingFor: searching ? searchingFor(now) : nil, quietFor: now - quietSince, screenOff: !watched, confirmedNone: false) {
             takeLines(searching ? "no line has answered for \(Int(searchingFor(now))) s" : "nothing has moved for \(Int(now - quietSince)) s\(watched ? ", SkyRay on screen" : "")")
             return
+        }
+        // the box's way back, `calm` without 4: nothing waits — the tunnel reloads on other lines at once, as until 3.1.2 (the
+        // stored policy is read every takeAskGap while lines wait, not every second)
+        if linesPending, now - takeAskedAt >= AutoEngine.takeAskGap, now - waitAskedAt >= AutoEngine.takeAskGap {
+            waitAskedAt = now
+            if !livePolicy().linesWait { takeLines("the box says nothing is to wait"); return }
         }
         // 4.0.0 — nothing answers is looked at twice: the second look
         if silentAt != 0 {
@@ -923,6 +932,8 @@ final class AutoEngine {
     /// the proof was slept under (`proofSlept`, 3.1.2), the phone sleeps, or it sleeps under this measurement.
     private func judge(_ line: Line, proofSlept: Bool, completion: @escaping (Bool) -> Void) {
         if pullFailedNow(line.id) { completion(true); return }
+        // the box's way back, `calm` without 1: no second question — the line left is held as failed at the move, as until 3.1.2
+        guard livePolicy().judgeSlow else { completion(true); return }
         guard !proofSlept, !paused, !measuring, !stopped else { completion(false); return }
         measuring = true
         let window = policy.probeTimeoutSec * 1000
@@ -1037,7 +1048,7 @@ final class AutoEngine {
             let alive = control.filter { answers(fb, $0.id) }.sorted { (fb[$0.id] ?? Int64.max) < (fb[$1.id] ?? Int64.max) }
             moveToFirstThatCarries(cur: cur, answered: alive, why: why, curAlive: false) { [weak self] moved in
                 guard let self = self, !moved else { return }
-                if !second { self.hold(reason: reason, window: timeout); return }
+                if !second, self.livePolicy().lookTwice { self.hold(reason: reason, window: timeout); return }
                 self.silent(cur)
                 self.updateSearching(force: true, swept: true)
             }
@@ -1081,11 +1092,15 @@ final class AutoEngine {
         }
         moveToFirstThatCarries(cur: cur, answered: alive, why: why, curAlive: false) { [weak self] moved in
             guard let self = self, !moved else { return }
-            if !second { self.hold(reason: reason, window: timeout); return }
+            if !second, self.livePolicy().lookTwice { self.hold(reason: reason, window: timeout); return }   // (the box's way back, `calm` without 2: a search at once)
             self.silent(cur)
             self.updateSearching(force: true, swept: true)
         }
     }
+
+    /// The policy the last fetch brought, read from the stored subscription: what the box says NOW, for the decisions it may take
+    /// back (`calm`) and for the alarm — the engine's own `policy` is the one it started with.
+    private func livePolicy() -> AutoPolicy { AutoPolicy.parse(store.loadSnapshot()?.info.autoPolicy) }
 
     /// 4.0.0 — nothing answers is looked at twice. A sweep has found no line: the verdict is held, and the tick asks every line
     /// once more AutoCalm.secondLook on. Until then nothing is a search: no report, no call to the box, no word to the app or on

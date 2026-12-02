@@ -4,7 +4,7 @@ import Foundation
 /// line of the subscription behind one balancer; the extension measures the lines through that core (AutoEngine) and
 /// holds the balancer to the best, so a change of line moves new connections only and cuts nothing that is open. The
 /// numbers here are the policy's defaults; the service's header X-Etha-Auto ("round=180,failed=900,idle=600,
-/// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15,alarm=0,stallrate=16") replaces any of them on the next
+/// margin=15,floor=25,stall=4,timeout=5,conc=8,fresh=600,search=60,sfetch=300,pace=1,cur=30,jitter=10,dwell=90,persist=2,cap=7200,warm=20,fover=1500,pull=128,pullcap=6,pullwin=15,alarm=0,calm=7,stallrate=16") replaces any of them on the next
 /// fetch, so they change without a release (an engine that is running takes them when it next starts — but `alarm` and a
 /// longer `stall` at once: the stall detector reads the stored policy again before it acts).
 public struct AutoPolicy: Equatable, Codable {
@@ -59,11 +59,28 @@ public struct AutoPolicy: Equatable, Codable {
     public var pullWinSec: Int = 15
     /// the stall alarm: 0 never fires (the default), 1 on — the key `alarm` (4.0.0). 3.1.1 and 3.1.2 read `stallon`, which the
     /// box has held at 0 since 2026-12-02: their alarm set off a chain that cost customers their line (AutoCalm). This version
-    /// ends that chain and does not read their key — and ships with its own alarm OFF: in two days of the field the alarm fired
-    /// some 140 times per 100 hours of use, and a line that really carried nothing was behind it about once in 300 hours, with
-    /// the alarm or without. The box turns it on (`alarm=1`) when it is to be tried, for this version alone. (This default is
-    /// the one place that says so: the engine asks the rule armed and then the policy the last fetch brought.)
+    /// ends that chain and does not read their key — and ships with its own alarm OFF, the box turning it on (`alarm=1`) for
+    /// this version alone. In two days of the field it fired some 140 times per 100 hours of use, and nothing in the box's logs
+    /// shows it shortening a real loss of line: a line in use that was left and did not answer again came about once in 100
+    /// hours with the alarm and without, the standstill around it no shorter with it. What it is for — leaving within seconds
+    /// a line that dies while the app is in the background, and the one way to notice a line that answers probes and carries
+    /// nothing — is unproven, not disproven: it is switched on to find out, not shipped on. (This default is the one place
+    /// that says so: the engine asks the rule armed and then the policy the last fetch brought.)
     public var alarmOn: Int = 0
+    /// 4.0.0 — the box's way back: which of this version's line-keeping rules are in force (AutoCalm), as a sum. 1: a line left
+    /// in a failover is judged before it is held as failed (off: held and reported at the move, as until 3.1.2). 2: nothing
+    /// answers is looked at twice before it is a search (off: a search at the first sweep that finds no line). 4: other lines
+    /// wait for a quiet moment (off: the tunnel reloads on them at once). 7, the default: all three; 0: the engine keeps its
+    /// line as 3.1.2 did with its alarm off. Nothing here can be proved before phones run it — so each rule can be taken back
+    /// from the box within the hour, without a release (`calm=<n>`; read again at each decision, so that the word reaches a
+    /// tunnel that stays up).
+    public var calm: Int = 7
+    /// `calm` 1: a line left in a failover is judged before it is held as failed.
+    public var judgeSlow: Bool { (calm & 1) != 0 }
+    /// `calm` 2: nothing answers is looked at twice before it is a search.
+    public var lookTwice: Bool { (calm & 2) != 0 }
+    /// `calm` 4: other lines from the box wait for a quiet moment.
+    public var linesWait: Bool { (calm & 4) != 0 }
     /// the slowest uplink the stall detector reckons with, kB a second (3.1.1): what the phone still holds gets this long to leave
     /// before its silence counts — 16 is 128 kbit/s. Lower: fewer alarms on slow uplinks, a dead line that was handed much is
     /// found later; higher: the other way. Nobody has measured the fleet's uplinks: the box can move it.
@@ -222,6 +239,7 @@ public struct AutoPolicy: Equatable, Codable {
             case "pullcap": p.pullCapPerHour = min(max(v, 0), 60)
             case "pullwin": p.pullWinSec = min(max(v, 5), 60)
             case "alarm": p.alarmOn = min(max(v, 0), 1)       // 4.0.0; `stallon` is 3.1.x's and is not read
+            case "calm": p.calm = min(max(v, 0), 7)           // 4.0.0: the box's way back for this version's line-keeping rules
             case "stallrate": p.stallRateKb = min(max(v, 4), 1024)
             default: break
             }
