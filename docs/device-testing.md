@@ -45,10 +45,12 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
    something only when the log holds a line "the phone slept under a measurement … nothing is read from it" (or "under a
    pull"): then no "did not answer its probe" stands for that same measurement. What follows it outside a search is a
    fresh probe of the line in use, made awake and believed as before (inside a search the search's next step follows).
-   Since 4.0.0 that probe is asked three seconds after the wake, not in its first second (the radio wakes with the
-   phone): in the log the line "the phone slept under a measurement" — or the wake itself — and the next probe of the
-   line in use are three seconds apart or more, and no "did not answer its probe" stands in the wake's first three
-   seconds. Should a failover or "no line answers — searching" still follow a wake, note the lines around it for us.
+   Since 4.0.0 a probe that fails in the wake's first seconds (the radio wakes with the phone) is no search by itself:
+   nothing is called a search until every line has been silent at two looks three seconds apart — in the log "no line
+   answered within 3000 ms (…); every line once more in 3 s before anything is called a search", and after it either a
+   line that answers or, only then, "no line answers — searching". A look the phone slept under is taken again after
+   the wake. Should "no line answers — searching" follow a wake on a phone whose internet works, note the lines around
+   it for us.
    Twice more: the lock
    pressed a second or two after Connect (the first pass is cut), and the lock pressed while the app shows Searching
    (airplane mode on until it does, off just before the lock): picked up again, it is connected within seconds.

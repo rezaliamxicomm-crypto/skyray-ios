@@ -89,6 +89,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private var peakMB = 0.0
     private var runningFingerprint: String?          // LineReport.fingerprint of the lines Xray holds: the stored set is compared with it
     private var runningToken: String?                // 4.0.0: …and whose they are (the link's token): another account's lines do not wait
+    private var linesFetchedAsleep = false           // 4.0.0: the tunnel's own fetch brought other lines while the phone slept: they are handed over at the wake, at once
 
     // MARK: lifecycle
 
@@ -105,6 +106,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             self.fetching = false; self.tunnelFetches = 0; self.fetchSkips = 0; self.peakMB = 0
             self.pacing.search = SearchFetch(); self.pacing.lastSearchFetchAt = -1_000_000; self.pacing.lastFailoverFetchAt = -1_000_000; self.pacing.pullTimes = []
             self.pacing.saidLeftAt = -1_000_000
+            self.linesFetchedAsleep = false
             self.asleep = false; self.refusals = 0; self.fetchOff = nil; self.noFetchSaid = [:]
             self.snapshotLookedAt = self.snapshotModified(); self.storedDiffersSince = nil
             // a report the tunnel's own fetch carried is cleared here, on this queue: the engine writes the same file from it
@@ -173,6 +175,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         queue.async {
             self.asleep = false
             self.engine?.resume()
+            // 4.0.0: lines the tunnel's own fetch brought while the phone slept are handed over now, as 3.1.2 loaded them at the
+            // wake — that fetch was whole when it ended and needs no second look at the store (the independent review's finding:
+            // they waited fifteen seconds of awake time). They are the answer to a search's call: an engine that still searches
+            // has them taken at its next look, or at once when the search is half a minute old by the wall clock.
+            if self.linesFetchedAsleep, !self.stopping {
+                self.linesFetchedAsleep = false
+                let cut = self.store.exitMoved
+                self.store.linesChanged = false; self.store.exitMoved = false
+                if !self.linesArrived(cut: cut, from: "the fetch that ended while the phone slept") { self.engine?.onFetched(own: true) }
+                return
+            }
             self.loadStoredLinesIfNew()
         }
     }
@@ -428,7 +441,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         case .answered:
             refusals = 0
             if store.linesChanged {
-                guard !asleep else { log.info("fetch (\(reason)): the box sent other lines; the phone sleeps: loaded when it wakes"); return }
+                guard !asleep else { linesFetchedAsleep = true; log.info("fetch (\(reason)): the box sent other lines; the phone sleeps: loaded when it wakes"); return }
                 let cut = store.exitMoved
                 store.linesChanged = false; store.exitMoved = false   // done here: the app has nothing left to tell the tunnel when it opens
                 // 4.0.0: they wait for a quiet moment (or reload now: another country, account or user id); the engine that lives on
@@ -470,7 +483,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             // other lines — or the same lines and another country (the box moved this phone: what is open must be dropped, 3.0.2),
             // which a fetch nobody told the tunnel of leaves as the flag alone
             if let stored = stored, stored != running || store.exitMoved {
-                if storedDiffersSince == nil { storedDiffersSince = Date() }
+                if storedDiffersSince == nil {
+                    storedDiffersSince = Date()
+                    // 4.0.0: the second saying is asked for in three seconds, not left to the next look fifteen seconds of awake
+                    // time on — lines stored while the phone slept (iOS's background refresh) are not held up by the check
+                    queue.asyncAfter(deadline: .now() + 3) { [weak self] in self?.loadStoredLinesIfNew() }
+                }
             } else {
                 storedDiffersSince = nil
             }
@@ -582,6 +600,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         lines = fresh
         runningFingerprint = LineReport.fingerprint(fresh)
         runningToken = EthaLink.token(of: snapshot.url)
+        linesFetchedAsleep = false                                         // whatever a fetch brought while the phone slept is in this reload
         snapshotLookedAt = snapshotModified(); storedDiffersSince = nil   // this is the set the file holds: nothing left to compare
         // a line that is gone gives its probe port back (3.1.0): a port handed out again must not meet its old owner when that
         // line returns — two inbounds on one port, and Xray would not start
