@@ -37,9 +37,9 @@ import SkyRayXray
 ///     step due at once; a failover, a sweep, a second look and the question before a search are dropped — the probe of the
 ///     line in use that follows the wake (asked for again where a measurement is voided on an awake phone) stands in for
 ///     them, and it takes a line whose pull has just failed as failed; the Connect pull and the pull on the box's advice
-///     stay owed; a confirmation waits for the link's next answer; and on an answer of the link from before a sleep — or to
-///     a call made before one — the lines are looked at and the box is told nothing. Until 3.1.1 the time limits that ran
-///     out in the dark read as failures like any other;
+///     stay owed; a confirmation waits for the link's next answer; and an answer of the link from before a sleep — or to a
+///     call of the engine's own made before one — tells the box nothing: where the box has not been told yet the lines are
+///     looked at all the same. Until 3.1.1 the time limits that ran out in the dark read as failures like any other;
 ///   - a failed line backs off (15 → 30 → 60 → 120 min) and the memory of the network is kept across sessions
 ///     (SkyRayStore.lineHealth); a network change loads the new network's memory intact (leaving a dead line for its
 ///     known-good one at once) and restarts the first pass in 15 s; the same network coming back forgives every line;
@@ -1183,9 +1183,12 @@ final class AutoEngine {
             // asked, and an answer that did come carries the sleep in its milliseconds. That is no measurement: nil
             if let self = self, self.slept(since: began) {
                 self.log.info("auto: the phone slept under a measurement of \(which.count) line(s) (the clocks \(self.apart(began)) s apart): nothing is read from it")
-                // awake again — announced (resume has asked for it already) or not (the clocks alone said it): the line in use is
-                // probed first; that probe stands in for whatever is dropped with this measurement
-                if !self.paused, !self.searching { self.schedule.wake(now: AutoEngine.mono()) }
+                // awake again — announced (resume has asked for it already) or not (the clocks alone said it): outside a search the
+                // line in use is probed first; that probe stands in for whatever is dropped with this measurement. Not inside a
+                // network change's settle: the pass that follows it probes the line in use at the settle's end
+                let now = AutoEngine.mono()
+                let settling = self.schedule.lastNetworkAt.map { now - $0 < AutoEngine.networkSettle } ?? false
+                if !self.paused, !self.searching, !settling { self.schedule.wake(now: now) }
                 completion(nil)
                 return
             }
@@ -1448,7 +1451,8 @@ final class AutoEngine {
     /// Our link answered (the app's fetch: on open, hourly, after a failover, while searching): the box's advice is fresh. The line
     /// in use the box now calls dead for this network is pulled — the phone's own evidence wins: a line that carries stays — and
     /// left for a live one when it carries nothing; a subscription the box had called ended is back.
-    func onFetched() {
+    /// `own` (3.1.2): the answer is to the engine's own call (the tunnel's fetch) — it counts from the moment that call was made.
+    func onFetched(own: Bool = false) {
         if store.tunnelState.lineReport == nil {              // the fetch spent the header: the pulls it carried are delivered
             pulls.removeFirst(min(reportedPulls, pulls.count))
             reportedPulls = 0
@@ -1464,10 +1468,11 @@ final class AutoEngine {
         refreshHint()
         // 3.1.0: the link answered while no line does, and brought the same lines — the phone's own network is alive at this moment:
         // every line is measured once more (confirm, at the next tick); the box is told once a search
-        // 3.1.2: …and since when the answer stands — the moment the engine's own call was made, where it made one (the phone may
-        // have slept between the call and this), else now (the app's fetch: the app is on screen)
-        if searching { confirmDue = true; confirmSince = fetchSince ?? watch() }
-        fetchSince = nil
+        // 3.1.2: …and since when the answer stands. The engine's own call (`own`): from the moment the call was made — the phone
+        // may have slept between the call and this. The app's fetch (its "fetched" message): from now — and it leaves the own
+        // call's moment alone, for that call may still be out
+        if searching { confirmDue = true; confirmSince = (own ? fetchSince : nil) ?? watch() }
+        if own { fetchSince = nil }
         guard let advice = hint, !searching, !schedule.fallback, !measuring else { return }
         let mine = label(current)
         guard advice.dead.contains(mine), !(advice == before && deadPulledFor == advice) else { return }
@@ -1493,7 +1498,6 @@ final class AutoEngine {
     /// The box's word that the subscription ended (a signed 403 on the app's fetch): nothing is probed until a fetch answers again
     /// (the app refreshes on its own; a renewal is the same link); the state says so.
     func onExpired() {
-        fetchSince = nil                                        // the call was answered, with this: no answer of the link follows it (3.1.2)
         guard !expired else { return }
         expired = true
         store.updateTunnelState { $0.expired = true }

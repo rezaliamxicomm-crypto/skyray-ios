@@ -423,7 +423,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 log.info("fetch (\(reason)): the box sent other lines: reloading on them")
                 reloadLines(cut: cut)
             } else {
-                engine?.onFetched()
+                engine?.onFetched(own: true)                    // the answer to the engine's own call (3.1.2: it counts from when that call was made)
             }
         case .expired:
             refusals = 0
