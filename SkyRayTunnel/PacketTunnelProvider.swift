@@ -523,6 +523,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         return false
     }
 
+    /// 4.0.0: the customer pressed Refetch (or gave a link) and that fetch brought nothing new — but lines an earlier fetch of the
+    /// app's own brought may still wait in the engine, and Refetch is what the app and the bot tell a customer whose lines serve
+    /// badly to press: the tunnel reloads on them now, as it would have at once until 3.1.2. When the tunnel holds what is stored,
+    /// nothing is done. (The second review's finding, on Android: the word "changed" is set only by the fetch that makes the change.)
+    private func takeByHand() {
+        guard !stopping, let running = runningFingerprint, let snapshot = store.loadSnapshot(), !snapshot.lines.isEmpty else { return }
+        if LineReport.fingerprint(snapshot.lines.sorted { $0.order < $1.order }) == running, !store.exitMoved {
+            engine?.linesSettled()
+            return
+        }
+        let cut = store.exitMoved
+        store.linesChanged = false; store.exitMoved = false
+        log.info("the customer asked for a refetch: the lines that waited are taken now")
+        reloadLines(cut: cut)
+    }
+
     /// 4.0.0: the engine says the moment has come for the lines that wait — nothing has moved through the tunnel for a while,
     /// or it is searching and they are the way out. Not while a fetch of the tunnel's own is out (what it brings is looked at
     /// when it ends) and not asleep: the engine asks again. A country that moved meanwhile is dropped with the reload, as ever.
@@ -737,6 +753,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             case "lines":       // 4.0.0: a fetch the app made by itself (on open, while searching, after a failover) brought other lines:
                 self.refusals = 0; self.fetchOff = nil      // they wait for a quiet moment; another account or user id reloads now (linesArrived)
                 self.linesArrived(cut: false, from: "the app's own fetch")
+                answer()
+            case "take":        // 4.0.0: the customer's own fetch brought nothing new: lines that wait from an earlier fetch are taken now
+                self.refusals = 0; self.fetchOff = nil
+                self.takeByHand()
                 answer()
             case "reloadCut":   // another country (3.0.2): what the apps hold open is dropped with the reload
                 self.refusals = 0; self.fetchOff = nil

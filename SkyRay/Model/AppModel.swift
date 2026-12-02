@@ -399,6 +399,11 @@ final class AppModel: ObservableObject {
                 _ = await vpn.send(moved ? .reloadCut : (byHand ? .reload : .linesCame))
                 await pollStatus()
             }
+        } else if byHand, vpn.isActive {
+            // 4.0.0: this fetch brought nothing new — but lines an earlier fetch of the app's own brought may still wait in the
+            // tunnel, and the customer has now asked: they are taken at once (PacketTunnelProvider.takeByHand)
+            _ = await vpn.send(.takeNow)
+            await pollStatus()
         }
         if vpn.isActive { _ = await vpn.send(.fetched); await pollStatus() }   // the engine reads the fresh advice; an expired subscription is back (2.1.2)
     }

@@ -2,7 +2,7 @@ import Foundation
 
 /// App → tunnel requests (sendProviderMessage) and the tunnel's replies, as JSON.
 public struct TunnelRequest: Codable, Equatable {
-    public var cmd: String            // status | probe | ping | reload | lines | reloadCut | logTail | fetched | expired (switch: an older app's pick, ignored since 2.0.0)
+    public var cmd: String            // status | probe | ping | reload | lines | take | reloadCut | logTail | fetched | expired (switch: an older app's pick, ignored since 2.0.0)
     public var lineId: String?
     public var lines: Int?
     public var urls: [String]?        // measure: the countries' probes (3.0.0)
@@ -22,6 +22,9 @@ public struct TunnelRequest: Codable, Equatable {
     /// the tunnel for a quiet moment (AutoCalm); another account or another user id still restarts Xray at once. A tunnel
     /// that does not know the word leaves them to its own look at the stored lines, fifteen seconds on.
     public static let linesCame = TunnelRequest(cmd: "lines")
+    /// 4.0.0: the customer's own fetch (Refetch, a link just given) brought nothing new — but lines an earlier fetch of the app's
+    /// own brought may still wait in the tunnel: it reloads on them now. A tunnel that holds what is stored does nothing.
+    public static let takeNow = TunnelRequest(cmd: "take")
     /// The box moved this phone to another country (3.0.2): as `reload`, and every connection the apps hold through the tunnel is
     /// dropped first — hev stopped and started again on the same utun. Xray's own restart leaves what is open running on the
     /// connection it has, which the box pinned to the old country; what is dialled again leaves from the new one.

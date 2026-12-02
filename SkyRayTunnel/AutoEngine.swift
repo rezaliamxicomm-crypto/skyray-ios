@@ -275,7 +275,7 @@ final class AutoEngine {
     private static let failoverFetchGap: Double = 600     // one quiet fetch after a failover, at most one in ten minutes
     private static let wakeSettle: Double = 3             // 4.0.0: the first probe after a wake waits this long — the radio wakes with the phone
     private static let takeAskGap: Double = 5             // 4.0.0: the provider is asked for the lines that wait at most this often
-    private static let saidCarry: Double = 30             // 4.0.0: a search the screen knew of goes on being said by the engine that starts on other lines within this
+    private static let saidCarry: Double = 60             // 4.0.0: a search the screen knew of goes on being said by the engine that starts on other lines within this (that engine needs some half a minute to its own search: its first pass, the failover, two looks)
 
     init(queue: DispatchQueue, store: SkyRayStore, log: RingLog, lines: [Line], policy: AutoPolicy, apiPort: Int, current: String,
          network: String, hint: Hint?, pacing: FetchPacing, traffic: @escaping () -> (up: Int64, down: Int64),
@@ -448,7 +448,6 @@ final class AutoEngine {
             health.forgive()
         }
         samples.removeAll(); rateSamples.removeAll(); stallSamples.removeAll(); stallFloor = nil
-        silentAt = 0                                           // 4.0.0: a verdict held on the old network is not looked at again on this one (the first pass runs)
         stallQuietUntil = max(stallQuietUntil, AutoEngine.mono() + AutoEngine.stallAfterSwitch)   // 3.1.1: …and what the apps send in a network's first seconds is no measure
         recentCurrent.removeAll()                              // the chip's recent readings were the old network's (2.1.3)
         decision.firstSwitchDone = false
@@ -456,6 +455,10 @@ final class AutoEngine {
         let before = schedule.lastNetworkAt
         schedule.networkChanged(now: now, settle: AutoEngine.networkSettle)
         if schedule.lastNetworkAt != before {
+            // 4.0.0: a verdict held on the old network is not looked at again on this one — the first pass runs. Only here: an event
+            // the schedule takes for the same one (a second within a minute) starts no pass, and a held verdict wiped by it would
+            // have left a dead set unlooked-at until the trickle came round (the second review's finding, on Android)
+            silentAt = 0
             schedule.order = order()
             probesThisPass = 0
             log.info("auto: the network changed (\(network)); the first pass runs again from \(Int(AutoEngine.networkSettle)) s on")
@@ -561,6 +564,11 @@ final class AutoEngine {
             } else if now - silentAt >= AutoCalm.secondLook {
                 if let cur = line(current) { sweep(cur: cur, tried: [], reason: silentReason, second: true); return }
                 silentAt = 0
+            } else {
+                // the verdict is held, and so is the tick: nothing else is measured or decided until the second look. (The second
+                // review's finding, on Android: the pass went on meanwhile — its step, then a decision on a number left from another
+                // network and a pull on a dead line — and the search began some sixteen seconds after the first sweep, not six.)
+                return
             }
         }
         // the stall detector: judged at the newest sample's own time
@@ -826,6 +834,7 @@ final class AutoEngine {
     }
 
     private func stay(_ cur: Line, reason: String, within ms: Int) {
+        silentAt = 0                                           // 4.0.0: the line in use answers: a verdict held a moment ago is answered with it
         stallQuietUntil = AutoEngine.mono() + AutoEngine.stallFalseAlarmRest
         log.info("auto: \(cur.remark) answers within \(ms) ms (\(reason)): staying")
     }
@@ -1545,6 +1554,7 @@ final class AutoEngine {
             return false
         }
         current = id
+        silentAt = 0                                           // 4.0.0: a line was taken: "nothing answers", held a moment ago, is answered
         passRateKbps = 0
         recentCurrent.removeAll()
         // 3.1.1: what is open stays on the line that was left, and may go on asking it in vain: that is no stall of this one
