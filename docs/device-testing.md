@@ -40,9 +40,12 @@ If the build fails, `build/device-build.log` has the full compiler output; the l
    measurement over the next seconds, and the line may change once to a clearly faster one (a banner says so); browse a
    foreign site (proxied) and an Iranian one (direct); a Google search works; an Iranian banking app works while connected.
 3. Wi-Fi ↔ cellular: the tunnel stays up; after airplane mode, it recovers within a minute.
-4. Lock the phone for ten minutes, then use it: still connected. Since 3.1.2, with the tunnel's log read afterwards: no
-   "no line answers — searching" was written in the dark, and where the sleep cut a measurement the log says "the phone slept
-   under a measurement … nothing is read from it" — never "did not answer its probe" for that one. Twice more: the lock
+4. Lock the phone for ten minutes, then use it: still connected. Since 3.1.2 this is a test of its own, **with the phone
+   unplugged** (on power or attached to Xcode a phone does not sleep) and the tunnel's log read afterwards. It has said
+   something only when the log holds a line "the phone slept under a measurement … nothing is read from it" (or "under a
+   pull"): then no "did not answer its probe" stands for that measurement, and no "no line answers — searching" follows it.
+   A search written right after a wake with no such line before it is another thing — a probe made in the first second
+   awake, before the phone's network is back, is believed as before: note the lines around it for us. Twice more: the lock
    pressed a second or two after Connect (the first pass is cut), and the lock pressed while the app shows Searching
    (airplane mode on until it does, off just before the lock): picked up again, it is connected within seconds.
 5. Test again re-picks the fastest line; picking a line pins it; Auto unpins.

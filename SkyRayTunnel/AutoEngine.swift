@@ -35,10 +35,11 @@ import SkyRayXray
 ///     and no failover, no move by latency and no search is built on it. What becomes of the asker: a trickle step, the probe
 ///     of the line in use and the lines a fetch brought stay due; a search's rotation moves past the step's lines, the next
 ///     step due at once; a failover, a sweep, a second look and the question before a search are dropped — the probe of the
-///     line in use that follows every wake stands in for them, and it takes a line whose pull has just failed as failed; the
-///     Connect pull and the pull on the box's advice stay owed; a confirmation waits for the link's next answer, and an
-///     answer of the link from before a sleep tells the box nothing. Until 3.1.1 a frozen measurement read as the failure of
-///     every line in it;
+///     line in use that follows the wake (asked for again where a measurement is voided on an awake phone) stands in for
+///     them, and it takes a line whose pull has just failed as failed; the Connect pull and the pull on the box's advice
+///     stay owed; a confirmation waits for the link's next answer; and on an answer of the link from before a sleep — or to
+///     a call made before one — the lines are looked at and the box is told nothing. Until 3.1.1 the time limits that ran
+///     out in the dark read as failures like any other;
 ///   - a failed line backs off (15 → 30 → 60 → 120 min) and the memory of the network is kept across sessions
 ///     (SkyRayStore.lineHealth); a network change loads the new network's memory intact (leaving a dead line for its
 ///     known-good one at once) and restarts the first pass in 15 s; the same network coming back forgives every line;
@@ -153,7 +154,8 @@ final class AutoEngine {
     private var searchFetchBefore: Double = -1_000_000   // the last search call before the one that is out (put back when no fetch is made)
     private var pullFailedAt: [String: Double] = [:]   // lines whose pull failed, and when: for pullFailedFor such a line is not taken and its HEAD answer is no answer
     private var confirmDue = false                 // our link answered while searching: the lines are measured once more before the box is told more
-    private var confirmSince: SleepWatch?          // 3.1.2: …and when it answered: an answer from before a sleep says nothing of the phone's network now
+    private var confirmSince: SleepWatch?          // 3.1.2: …and since when that answer stands: one from before a sleep says nothing of the phone's network now
+    private var fetchSince: SleepWatch?            // 3.1.2: when the engine's own call was made — its answer may have come before a sleep and be handed over after it
     private var markedAt: Double = -1_000_000      // when the search's mark was last written
     /// A measurement of many lines at once has ended (the sweep, the confirmation, the new lines): the provider reads the footprint.
     var onMeasured: (() -> Void)?
@@ -408,12 +410,15 @@ final class AutoEngine {
                 let inUse = now - lastTrafficAt < Double(policy.warmSec) || watched
                 let held = !inUse && (schedule.searchingSince.map { now - $0 > AutoSchedule.searchGateAfter } ?? false)
                 // 3.1.2: an answer of the link from before a sleep says nothing of the phone's network now. A look for lines that
-                // came back (the box told already) is good at any moment; telling the box that every line failed is not — that
-                // waits for the link's next answer
+                // came back is good at any moment; telling the box that every line failed is not — on such an answer the lines are
+                // looked at and nothing is told (confirm's lookOnly), and the telling waits for the link's next answer
                 let stale = confirmSince.map { slept(since: $0) } ?? false
-                let look = pacing.search.confirmed ? held : !stale
-                if look { confirm(); return }
-                if stale, !pacing.search.confirmed { log.info("auto: the link's answer is from before a sleep: the lines are not asked on its word") }
+                if !pacing.search.confirmed {
+                    if stale { log.info("auto: the link's answer is from before a sleep: the lines are looked at, and the box is told nothing on its word") }
+                    confirm(lookOnly: stale)
+                    return
+                }
+                if held { confirm(); return }
             }
         }
         // the stall detector: judged at the newest sample's own time
@@ -868,10 +873,12 @@ final class AutoEngine {
     /// lines the phone holds. (The first form of 3.1.0 made that
     /// report at the search's start, from one measurement taken while nothing said whether the phone was online: a lift would
     /// have read as "every line failed".)
-    private func confirm() {
+    /// `lookOnly` (3.1.2): the link's answer is from before a sleep — the lines are measured, one that answers ends the search,
+    /// and when none does nothing is told and nothing is spent: the next answer of the link is the moment for that.
+    private func confirm(lookOnly: Bool = false) {
         guard let cur = line(current), !measuring, !stopped, searching else { return }
         let all = everyLine(first: [cur])
-        let told = pacing.search.confirmed
+        let told = pacing.search.confirmed || lookOnly
         measuring = true
         // the window of the sweep, not of the failover: a signal that has just come back — the link has answered — may need more than
         // a second and a half for a line's first request, and "every line failed" must not rest on the shortest window in the engine
@@ -907,7 +914,7 @@ final class AutoEngine {
     /// The confirmation's measurement has come back. `told`: the box has been told in this search already — then this was only a
     /// look for lines that came back (a phone put away, past the steps' ten minutes).
     private func confirmed(all: [Line], control: [Line], out: [String: Int64], fb: [String: Int64], told: Bool) {
-        guard !stopped, !paused, searching else { return }       // paused: the phone has gone to sleep since — it says nothing (a measurement slept under never comes here: 3.1.2)
+        guard !stopped, !paused, searching else { return }       // (since 3.1.2 a measurement the phone slept under never comes here, and one that does ended awake: `paused` is kept as it stood)
         var seen = out
         var among = all
         if !out.values.contains(where: { $0 > 0 }), fb.values.contains(where: { $0 > 0 }) {
@@ -964,6 +971,7 @@ final class AutoEngine {
     private func askFetch(_ reason: String, now: Double) {
         guard let ask = onWantFetch, !fetchOut, !stopped, !paused else { return }
         fetchOut = true
+        fetchSince = watch()                                    // 3.1.2: its answer counts from here (onFetched)
         if reason == "search" {
             fetchEpisode = pacing.search.started(now: now, policy: policy)
             searchFetchBefore = pacing.lastSearchFetchAt
@@ -986,6 +994,7 @@ final class AutoEngine {
     /// its limit, or the tunnel no longer fetches in this session — and the next is asked for soon, counting as nothing.
     func fetchDone(reason: String, answered: Bool?) {
         fetchOut = false
+        if answered != true { fetchSince = nil }                // no answer of the link will follow this call (3.1.2)
         guard reason == "search" else { return }
         let now = AutoEngine.mono()
         if let answered = answered {
@@ -1174,6 +1183,9 @@ final class AutoEngine {
             // asked, and an answer that did come carries the sleep in its milliseconds. That is no measurement: nil
             if let self = self, self.slept(since: began) {
                 self.log.info("auto: the phone slept under a measurement of \(which.count) line(s) (the clocks \(self.apart(began)) s apart): nothing is read from it")
+                // awake again — announced (resume has asked for it already) or not (the clocks alone said it): the line in use is
+                // probed first; that probe stands in for whatever is dropped with this measurement
+                if !self.paused, !self.searching { self.schedule.wake(now: AutoEngine.mono()) }
                 completion(nil)
                 return
             }
@@ -1452,7 +1464,10 @@ final class AutoEngine {
         refreshHint()
         // 3.1.0: the link answered while no line does, and brought the same lines — the phone's own network is alive at this moment:
         // every line is measured once more (confirm, at the next tick); the box is told once a search
-        if searching { confirmDue = true; confirmSince = watch() }
+        // 3.1.2: …and since when the answer stands — the moment the engine's own call was made, where it made one (the phone may
+        // have slept between the call and this), else now (the app's fetch: the app is on screen)
+        if searching { confirmDue = true; confirmSince = fetchSince ?? watch() }
+        fetchSince = nil
         guard let advice = hint, !searching, !schedule.fallback, !measuring else { return }
         let mine = label(current)
         guard advice.dead.contains(mine), !(advice == before && deadPulledFor == advice) else { return }
@@ -1478,6 +1493,7 @@ final class AutoEngine {
     /// The box's word that the subscription ended (a signed 403 on the app's fetch): nothing is probed until a fetch answers again
     /// (the app refreshes on its own; a renewal is the same link); the state says so.
     func onExpired() {
+        fetchSince = nil                                        // the call was answered, with this: no answer of the link follows it (3.1.2)
         guard !expired else { return }
         expired = true
         store.updateTunnelState { $0.expired = true }
