@@ -544,6 +544,7 @@ final class AppModel: ObservableObject {
                 switch reply.outcome {
                 case "switched": outcomeKey = "switched.faster"
                 case "kept": outcomeKey = "on.fastest"
+                case "void": break                              // 3.1.2: the phone slept under the test — nothing was measured, nothing is said
                 default: outcomeKey = "no.line.answers"
                 }
             }

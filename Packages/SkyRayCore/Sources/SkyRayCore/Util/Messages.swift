@@ -45,7 +45,7 @@ public struct TunnelReply: Codable, Equatable {
     public var expired: Bool?             // the box said the subscription ended (2.1.2): the screen says Expired, Renew is the way
     public var latencyMs: Int64?          // the line in use's last time, -1 failed
     public var latencyAt: Date?
-    public var outcome: String?           // of a "ping": switched | kept | none
+    public var outcome: String?           // of a "ping": switched | kept | none | void (3.1.2: the phone slept under the test)
     public var measured: [String: Int64]?  // of a "measure" (3.0.0): url → ms, -1 failed
     public init() {}
 

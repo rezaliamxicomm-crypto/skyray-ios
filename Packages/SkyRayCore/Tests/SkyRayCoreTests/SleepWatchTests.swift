@@ -33,4 +33,10 @@ final class SleepWatchTests: XCTestCase {
     func testAWallClockSetBackIsNoSleep() {
         XCTAssertFalse(began.slept(wall: 999_000, mono: 5_004, sleeps: 3, asleepNow: false))
     }
+
+    func testHowFarTheClocksRanApartIsTheSleepsLength() {
+        XCTAssertEqual(began.ahead(wall: 1_000_900, mono: 5_001), 899, accuracy: 0.001)   // a quarter of an hour in a pocket
+        XCTAssertEqual(began.ahead(wall: 1_000_004, mono: 5_004), 0, accuracy: 0.001)     // awake all the way
+        XCTAssertEqual(began.ahead(wall: 999_000, mono: 5_004), 0, accuracy: 0.001)       // a wall clock set back is no negative sleep
+    }
 }

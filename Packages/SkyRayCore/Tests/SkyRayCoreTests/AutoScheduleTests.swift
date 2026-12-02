@@ -113,6 +113,20 @@ final class AutoScheduleTests: XCTestCase {
         XCTAssertEqual(s.phase, .first)
     }
 
+    func testASearchStepThePhoneSleptUnderMovesTheRotationOnAndTheNextIsDueAtOnce() {
+        // 3.1.2: taken again, a pair that needs its whole window would hold the search on a phone that only wakes for seconds
+        var s = AutoSchedule(); s.reseed(now: 0, order: ["a", "b", "c"], policy: p, draw: 0.5)
+        s.searchingBegan(now: 50)
+        XCTAssertEqual(s.action(now: 50, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["a", "b"]))
+        s.searchStepVoid(now: 60, count: 2)                                                                                            // the phone slept under it: no measurement
+        XCTAssertEqual(s.action(now: 60, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["c"]))        // the next lines, at once
+        s.searchStepVoid(now: 60, count: 1)
+        XCTAssertEqual(s.action(now: 60, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["a", "b"]))   // …and round again
+        s.searchStep(now: 60, count: 2, policy: p)                                                                                     // a step that was a measurement keeps the pace
+        XCTAssertNil(s.action(now: 89, warm: false, watched: false, searching: true, current: "a", due: all))
+        XCTAssertEqual(s.action(now: 90, warm: false, watched: false, searching: true, current: "a", due: all), .probe(["c"]))
+    }
+
     func testSearchingIsTheFastTrickleOverEveryLineRetriesIgnored() {
         var s = AutoSchedule(); s.reseed(now: 0, order: ["a", "b", "c"], policy: p, draw: 0.5)
         s.searchingBegan(now: 50)

@@ -153,6 +153,14 @@ public struct AutoSchedule: Equatable {
         nextProbeAt = now + max(1.0, Double(policy.searchSec) / steps) * (slow ? 3 : 1)
     }
 
+    /// 3.1.2 — a search step that was no measurement (the phone slept under it): the rotation moves past its lines all the
+    /// same, and the next step is due at once. Taken again, a pair that needs its whole window would hold the search for
+    /// good on a phone that only wakes for seconds, where another pair would have answered within one.
+    public mutating func searchStepVoid(now: Double, count: Int) {
+        cursor = (cursor + max(1, count)) % max(1, order.count)
+        nextProbeAt = now
+    }
+
     /// Wi-Fi ↔ mobile (or the path back after a gap): the trickle restarts in `settle` seconds as a quick first pass,
     /// in use or not; a second event within `debounce` seconds is the same event.
     /// (The engine passes 5 s since 2.1.1; the default here is the old 15 s the tests pin.)

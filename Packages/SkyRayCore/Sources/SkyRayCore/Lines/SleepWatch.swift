@@ -12,9 +12,10 @@ import Foundation
 ///  - the clocks say so: the engine's clock (`mono`, the time the system has been awake) stands still while the phone sleeps
 ///    and the wall clock goes on, so a stretch in which the wall clock ran ahead of it by more than `slack` held a sleep,
 ///    whether or not anything announced it.
-/// A measurement the phone slept under is no measurement: nothing is recorded, nothing is held against a line, and what asked
-/// for it asks again when the phone is awake. A wall clock that is set forward under a measurement reads as a sleep too: that
-/// measurement is taken again, which costs nothing. Pure.
+/// A measurement the phone slept under is no measurement: nothing is recorded and nothing is held against a line. What becomes
+/// of the thing that asked for it is the engine's to say, case by case (AutoEngine's header: a step stays due, a search's
+/// rotation moves on, a failover is left to the probe that follows every wake). A wall clock set forward under a measurement
+/// reads as a sleep too: that one measurement is lost, nothing else. Pure.
 public struct SleepWatch: Equatable {
     /// How far the wall clock may run ahead of the awake clock before the stretch counts as slept through. The two are read one
     /// after the other, and a wall clock is corrected now and then by a fraction of a second: one second is clear of both.
@@ -28,9 +29,15 @@ public struct SleepWatch: Equatable {
         self.wall = wall; self.mono = mono; self.sleeps = sleeps
     }
 
+    /// How far the wall clock has run ahead of the awake clock since the start, in seconds — the sleep's length (0 when it has
+    /// not, or when the wall clock was set back).
+    public func ahead(wall: Double, mono: Double) -> Double {
+        max(0, (wall - self.wall) - (mono - self.mono))
+    }
+
     /// Did the phone sleep between the start and now? `asleepNow`: a sleep has been announced and no wake since.
     public func slept(wall: Double, mono: Double, sleeps: Int, asleepNow: Bool) -> Bool {
         if asleepNow || sleeps != self.sleeps { return true }
-        return (wall - self.wall) - (mono - self.mono) > SleepWatch.slack
+        return ahead(wall: wall, mono: mono) > SleepWatch.slack
     }
 }
