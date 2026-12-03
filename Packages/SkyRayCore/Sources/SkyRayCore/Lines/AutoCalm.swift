@@ -40,19 +40,23 @@ import Foundation
 /// apps left their line as often as before. What sets a move off is one failed test of the line in use — and three moves
 /// in four were not a failed line: the line had just answered and was left for one that answered sooner (one move in
 /// three); the phone's own traffic was passing through it while its test found no answer (one in four); or nothing at all
-/// had come from the phone for twenty seconds — it had slept, or had no network of its own (one in seven; SleepWatch
-/// meets that one since 4.0.0). Other phones on the same network testing the same line within ten minutes had their
-/// answer 94 times in 96. Two more rules here (the Android object holds a third, for the sleep this app already knows):
+/// had come from the phone for twenty seconds before the test (one in seven; SleepWatch meets the sleep since 4.0.0).
+/// Other phones on the same network testing the same line within ten minutes had their answer 94 times in 96. Two more
+/// rules:
 ///
 ///  - **a test is asked again while the phone's own bytes pass** (`carried`) — the line in use found no answer in its
 ///    full window, and in that very window the phone's apps got bytes back through the tunnel: the test is taken once
 ///    more, alone, before the failover's race, and a line that answers then never left. Silent twice, the failover goes
-///    on as it did. A pull right after Connect whose bytes stopped while the apps' own bytes went on coming
-///    (`carriedBulk`) is no proof against the line either: every open connection is on that line then;
+///    on as it did;
 ///  - **a line in use that answers stays** — the sweep ("every line at once") used to leave an answering line for any
 ///    line that had answered sooner, by whatever margin: that was the one move in three. A better line is the latency
 ///    rule's business (a lead that lasts, measured together), not a failover's.
 /// Each has its bit in the box's `calm` (AutoPolicy: 8, 16).
+///
+/// What was written for 4.0.2 and taken out before it was built, so that nobody writes it again without the reason: "a
+/// pull that stopped is not believed while the apps' own bytes come in bulk". A line the network cuts FLOW BY FLOW — each
+/// connection dead after some tens of kilobytes, which is what the pull exists to find — hands a phone that opens fifty
+/// connections megabytes "back" while every one of them stalls: bulk says nothing of a line.
 ///
 /// Seconds here, as everywhere in this package (the Android object counts milliseconds).
 public enum AutoCalm {
@@ -104,19 +108,10 @@ public enum AutoCalm {
     /// handshake's worth and more; less is a keep-alive or a push that says nothing.
     public static let carryMinBytes: Int64 = 4_096
 
-    /// 4.0.2: …and this much within one pull's window is a line that carries in bulk — half of what the pull itself asks for.
-    /// A line the network has soft-killed lets a handshake's few kilobytes through and nothing more: those are not this.
-    public static let carryBulkBytes: Int64 = 65_536
-
     /// 4.0.2 — the line in use found no answer in its full window while `backBytes` came back for the phone's own apps through
     /// the tunnel in that same window (the sessions' TCP payload: what the tunnel handed back to the apps, not the engine's own
     /// requests). Then the test is not believed yet: it is asked once more, alone, before anything is built on it. The bytes
-    /// may have come on connections opened on a line the phone left a while ago — which is why they buy one more question and
-    /// not a verdict.
+    /// may have come on connections opened on a line the phone left a while ago, or on a line that lets old connections live
+    /// and takes no new one — which is why they buy one more question and not a verdict.
     public static func carried(backBytes: Int64) -> Bool { backBytes >= carryMinBytes }
-
-    /// 4.0.2 — a pull of the line in use stopped, or got no answer, while `backBytes` came back for the phone's own apps: with
-    /// every open connection on that line (nothing has moved since the tunnel started) the line carries, and the pull says
-    /// nothing against it.
-    public static func carriedBulk(backBytes: Int64) -> Bool { backBytes >= carryBulkBytes }
 }

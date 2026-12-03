@@ -113,17 +113,4 @@ final class AutoCalmTests: XCTestCase {
         XCTAssertFalse(AutoCalm.carried(backBytes: -1))
         XCTAssertEqual(AutoCalm.carryMinBytes, 4_096)
     }
-
-    func testAPullIsBelievedUnlessTheLineCarriedInBulkMeanwhile() {
-        // a line the network has soft-killed lets a handshake's few kilobytes through and nothing more: its pull is believed
-        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: 0))
-        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: AutoCalm.carryMinBytes))
-        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: AutoCalm.carryBulkBytes - 1))
-        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: -1))
-        // half of what the pull itself asks for came back for the phone's own apps: the line carries
-        XCTAssertTrue(AutoCalm.carriedBulk(backBytes: AutoCalm.carryBulkBytes))
-        XCTAssertTrue(AutoCalm.carriedBulk(backBytes: 2_000_000))
-        XCTAssertEqual(AutoCalm.carryBulkBytes, 65_536)
-        XCTAssertTrue(AutoCalm.carryBulkBytes > AutoCalm.carryMinBytes)
-    }
 }

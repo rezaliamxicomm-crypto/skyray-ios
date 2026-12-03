@@ -114,12 +114,9 @@ import SkyRayXray
 ///   - 4.0.2 — a failed test is not yet a failed line (AutoCalm has the field's figures: three moves in four were not one):
 ///       · asked again while the phone's own bytes pass: the line in use found no answer in its full window, and in that window
 ///         the tunnel handed the phone's apps bytes back (backSince, AutoCalm.carried) — it is asked once more, alone, with
-///         the full window, before the failover's race (silentProbe); it answers: nothing happened. A pull of the line in use
-///         whose bytes stopped while the apps' own went on coming in bulk — nothing having moved since the tunnel started,
-///         so that every open connection is on that line — is not believed either, and is not reported (pullNotBelieved);
+///         the full window, before the failover's race (silentProbe); it answers: nothing happened;
 ///       · a line in use that answers stays: the sweep no longer leaves it for a line that answered sooner (sweptOn);
-///       · each has its bit in `calm` (8, 16), and what they did — with the measurements that were none because the phone
-///         slept under them — rides to the box in the report's `k` (calmK).
+///       · each has its bit in `calm` (8, 16), and what they did rides to the box in the report's `k` (calmK).
 ///
 /// Nobody picks a line by hand any more (2.0.0): the customer sees no line name, only the latency.
 /// All state lives on the provider's queue; the measurements themselves run off it and come back to it.
@@ -257,13 +254,11 @@ final class AutoEngine {
     private var expired = false                       // the box said the subscription ended: nothing to look for until a fetch answers again
     private var recentCurrent: [(ms: Int64, at: Double)] = []   // the line in use's last good readings: the chip shows the best within steadyWindow (2.1.3)
     private var deadPulledFor: Hint?                  // the advice the line in use was last judged against (once per advice)
-    // 4.0.2 — what the report's `k` carries to the box until a fetch has taken it: [0] tests and pulls of the line in use not
-    // believed at once because the phone's own bytes were passing, [1] of them the times the line stayed, [2] sweeps in which
-    // the line in use answered and stayed, [3] measurements and pulls that were none because the phone slept under them
-    private var calmK = [0, 0, 0, 0]
-    private var reportedK = [0, 0, 0, 0]              // …as the stored report header carries them
-    private var started = false                       // 4.0.2: start() has made its own choice of line; whatever moves after is a move
-    private var movedSinceStart = false               // 4.0.2: new connections have changed line since the tunnel started — bytes that come back may belong to a line that was left
+    // 4.0.2 — what the report's `k` carries to the box until a fetch has taken it: [0] failed tests of the line in use asked
+    // again because the phone's own bytes were passing, [1] of them the times the line answered and stayed, [2] sweeps in which
+    // the line in use answered and stayed
+    private var calmK = [0, 0, 0]
+    private var reportedK = [0, 0, 0]                 // …as the stored report header carries them
 
     private static let tick: TimeInterval = 1
     private static let samplesKept = 32
@@ -353,7 +348,6 @@ final class AutoEngine {
             }
         }
         startedAt = AutoEngine.mono(); lastPassWall = Date()
-        started = true                                          // 4.0.2: from here on a change of line is a move (the pulls ask whether every open connection is on the line in use)
         stallQuietUntil = startedAt + AutoEngine.stallAfterSwitch   // 3.1.1: a tunnel's first seconds are no measure — every app dials at once, and nothing has answered yet
         schedule.start(now: startedAt, order: order(), delay: AutoEngine.startDelay)   // the first probe two seconds on, when the tunnel has settled (2.1.1)
         log.info("auto: \(lines.count) lines behind the balancer, on \(name(current)); network \(network), \(health.entries.count) lines remembered\(hint.map { ", the box advises \($0.order.count) (\($0.dead.count) dead\($0.outage ? ", outage" : ""))" } ?? ""); a pass every \(policy.roundSec) s, the first at \(policy.firstPaceSec) s a step")
@@ -1582,7 +1576,6 @@ final class AutoEngine {
             // asked, and an answer that did come carries the sleep in its milliseconds. That is no measurement: nil
             if let self = self, self.slept(since: began) {
                 self.log.info("auto: the phone slept under a measurement of \(which.count) line(s) (the clocks \(self.apart(began)) s apart): nothing is read from it")
-                self.calmK[3] += 1                               // 4.0.2: counted for the report's `k`
                 // awake again — announced (resume has asked for it already) or not (the clocks alone said it): outside a search the
                 // line in use is probed first; that probe stands in for whatever is dropped with this measurement. Not inside a
                 // network change's settle: the pass that follows it probes the line in use at the settle's end
@@ -1651,7 +1644,6 @@ final class AutoEngine {
             return false
         }
         current = id
-        if started { movedSinceStart = true }                  // 4.0.2: what is open stays where it is — from now on bytes that come back may belong to a line that was left
         passRateKbps = 0
         recentCurrent.removeAll()
         // 3.1.1: what is open stays on the line that was left, and may go on asking it in vain: that is no stall of this one
@@ -1780,7 +1772,6 @@ final class AutoEngine {
                 // held against the line (the hour's budget keeps the slot)
                 if self.slept(since: began) {
                     self.log.info("auto: the phone slept under a pull through \(line.remark) (the clocks \(self.apart(began)) s apart): nothing is read from it")
-                    self.calmK[3] += 1                           // 4.0.2: counted for the report's `k`
                     completion(.slept)
                     return
                 }
@@ -1827,20 +1818,6 @@ final class AutoEngine {
         }
     }
 
-    /// 4.0.2 — a pull of the line in use (`cur`) stopped, or got no answer, while `backBytes` came back for the phone's own apps
-    /// through the tunnel. With nothing moved since the tunnel started every open connection is on that line: bytes in bulk
-    /// (AutoCalm.carriedBulk) are the line carrying, and the pull — one more request on a link that was busy with the phone's
-    /// own — says nothing against it. True: not believed — nothing is held, nothing moves, and the pull is taken out of the
-    /// report (the box reads a pull that carried nothing as a failed line). The box's way back is `calm` without 8.
-    private func pullNotBelieved(_ cur: Line, _ p: LineReport.Pull, backBytes: Int64) -> Bool {
-        guard !movedSinceStart, AutoCalm.carriedBulk(backBytes: backBytes), livePolicy().askAgain else { return false }
-        if let i = pulls.lastIndex(of: p) { pulls.remove(at: i) }
-        lastPull = (cur.id, AutoEngine.mono(), true)
-        calmK[0] += 1; calmK[1] += 1
-        log.info("auto: the pull of \(cur.remark) stopped while \(backBytes / 1024) kB came back for the phone's own apps through it: it carries, nothing is held against it")
-        return true
-    }
-
     /// Connect: the line the first pass picked is pulled once — a line pulled on its way in (the first pass's correction) is not pulled
     /// again; one that carries nothing is left for the best alternative, which is pulled before the move.
     private func connectPull(retries: Int = 25) {
@@ -1852,12 +1829,10 @@ final class AutoEngine {
         connectPullDue = false
         guard let cur = line(current) else { return }
         if let lp = lastPull, lp.id == current, AutoEngine.mono() - lp.at < AutoEngine.pullFresh { return }
-        let back0 = payload().down
         pull(cur, why: "c") { [weak self] got in
             guard let self = self else { return }
             if got.sleptUnder { self.connectPullDue = true; return }   // 3.1.2: slept under — owed still, and made at the end of the next first pass
             guard let p = got.pull else { return }
-            if !p.carries, self.pullNotBelieved(cur, p, backBytes: self.backSince(back0)) { return }
             if !p.carries {
                 self.log.warn("auto: \(cur.remark) answers but carries nothing right after Connect: leaving it")
                 self.condemn(cur.id)
@@ -1878,7 +1853,7 @@ final class AutoEngine {
             pulls.removeFirst(min(reportedPulls, pulls.count))
             reportedPulls = 0
             for i in calmK.indices { calmK[i] = max(0, calmK[i] - reportedK[i]) }   // 4.0.2: …and so is what the header's `k` said
-            reportedK = [0, 0, 0, 0]
+            reportedK = [0, 0, 0]
         }
         if expired {
             expired = false
@@ -1904,12 +1879,10 @@ final class AutoEngine {
         guard let cur = line(current) else { return }
         let labels = lines.map { $0.label }
         guard labels.contains(where: { $0 != mine && !health.isDead($0) && !advice.dead.contains($0) }) else { return }   // nowhere better to go
-        let back0 = payload().down
         pull(cur, why: "h") { [weak self] got in
             guard let self = self else { return }
             if got.sleptUnder { self.deadPulledFor = nil; return }   // 3.1.2: slept under — owed still, and asked again at the link's next answer with this advice
             guard let p = got.pull else { return }
-            if !p.carries, self.pullNotBelieved(cur, p, backBytes: self.backSince(back0)) { return }
             if !p.carries {
                 self.log.warn("auto: the box calls \(cur.remark) dead on this network and it carries nothing: leaving it")
                 self.condemn(cur.id)

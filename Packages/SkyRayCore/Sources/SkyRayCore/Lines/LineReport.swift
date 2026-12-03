@@ -82,11 +82,11 @@ public enum LineReport {
     /// tell a phone that is cut from one that was put away. The box ignores a key it does not know. Empty stays empty.
     public static func withVpn(_ report: String, vpnUp: Bool) -> String { report.isEmpty ? "" : report + ";on=" + (vpnUp ? "1" : "0") }
 
-    /// The report with what 4.0.2's rules did since a fetch last carried one — `;k=<asked>/<stayed>/<answering>/<slept>`: tests
-    /// and pulls of the line in use not believed at once because the phone's own bytes were passing; of them the times the line
-    /// stayed; sweeps in which the line in use answered and stayed; measurements that were none because the phone slept under
-    /// them. Moves that never happened leave no other trace: without this the box could not tell whether the rules do anything.
-    /// Nothing done: nothing added. The box ignores a key it does not know. Empty stays empty.
+    /// The report with what 4.0.2's rules did since a fetch last carried one — `;k=<asked>/<stayed>/<answering>`: failed tests of
+    /// the line in use asked again because the phone's own bytes were passing; of them the times the line answered and stayed;
+    /// sweeps in which the line in use answered and stayed. Moves that never happened leave no other trace: without this the
+    /// box could not tell whether the rules do anything. Nothing done: nothing added. The box ignores a key it does not know.
+    /// Empty stays empty.
     public static func withCalm(_ report: String, k: [Int]) -> String {
         if report.isEmpty || !k.contains(where: { $0 > 0 }) { return report }
         return report + ";k=" + k.map { String(min(max($0, 0), 9999)) }.joined(separator: "/")
