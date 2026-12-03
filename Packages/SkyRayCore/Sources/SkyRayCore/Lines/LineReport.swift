@@ -82,6 +82,16 @@ public enum LineReport {
     /// tell a phone that is cut from one that was put away. The box ignores a key it does not know. Empty stays empty.
     public static func withVpn(_ report: String, vpnUp: Bool) -> String { report.isEmpty ? "" : report + ";on=" + (vpnUp ? "1" : "0") }
 
+    /// The report with what 4.0.2's rules did since a fetch last carried one — `;k=<asked>/<stayed>/<answering>/<slept>`: tests
+    /// and pulls of the line in use not believed at once because the phone's own bytes were passing; of them the times the line
+    /// stayed; sweeps in which the line in use answered and stayed; measurements that were none because the phone slept under
+    /// them. Moves that never happened leave no other trace: without this the box could not tell whether the rules do anything.
+    /// Nothing done: nothing added. The box ignores a key it does not know. Empty stays empty.
+    public static func withCalm(_ report: String, k: [Int]) -> String {
+        if report.isEmpty || !k.contains(where: { $0 > 0 }) { return report }
+        return report + ";k=" + k.map { String(min(max($0, 0), 9999)) }.joined(separator: "/")
+    }
+
     /// The report as it is kept (3.1.1): with what the phone itself was like WHEN IT WAS MADE — `net` 0 when the phone's own
     /// network was gone (the tunnel's path monitor), `pw` 1 in Low Power Mode. A report in which no line answers read the same
     /// for a phone whose lines had died and one in a lift: the box could not tell them apart, and the day's count of cut phones

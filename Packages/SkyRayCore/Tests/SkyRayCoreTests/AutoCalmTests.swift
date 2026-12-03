@@ -100,4 +100,30 @@ final class AutoCalmTests: XCTestCase {
         XCTAssertEqual(AutoCalm.searchShownAfter, 5)
         XCTAssertEqual(AutoCalm.secondLook, 3)
     }
+
+    // MARK: 4.0.2
+
+    func testAFailedTestIsAskedAgainWhileThePhonesOwnBytesPass() {
+        // the line in use found no answer in its window; what came back for the phone's own apps through the tunnel meanwhile decides
+        XCTAssertFalse(AutoCalm.carried(backBytes: 0))
+        XCTAssertFalse(AutoCalm.carried(backBytes: AutoCalm.carryMinBytes - 1))       // a keep-alive, a push: says nothing
+        XCTAssertTrue(AutoCalm.carried(backBytes: AutoCalm.carryMinBytes))
+        XCTAssertTrue(AutoCalm.carried(backBytes: 5_000_000))
+        // the engine hands -1 where the counters began again: that is no traffic
+        XCTAssertFalse(AutoCalm.carried(backBytes: -1))
+        XCTAssertEqual(AutoCalm.carryMinBytes, 4_096)
+    }
+
+    func testAPullIsBelievedUnlessTheLineCarriedInBulkMeanwhile() {
+        // a line the network has soft-killed lets a handshake's few kilobytes through and nothing more: its pull is believed
+        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: 0))
+        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: AutoCalm.carryMinBytes))
+        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: AutoCalm.carryBulkBytes - 1))
+        XCTAssertFalse(AutoCalm.carriedBulk(backBytes: -1))
+        // half of what the pull itself asks for came back for the phone's own apps: the line carries
+        XCTAssertTrue(AutoCalm.carriedBulk(backBytes: AutoCalm.carryBulkBytes))
+        XCTAssertTrue(AutoCalm.carriedBulk(backBytes: 2_000_000))
+        XCTAssertEqual(AutoCalm.carryBulkBytes, 65_536)
+        XCTAssertTrue(AutoCalm.carryBulkBytes > AutoCalm.carryMinBytes)
+    }
 }

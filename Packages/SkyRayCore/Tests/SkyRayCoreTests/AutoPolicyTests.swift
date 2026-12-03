@@ -138,18 +138,27 @@ final class AutoPolicyTests: XCTestCase {
 
     func testTheBoxCanTakeBackEachOfThisVersionsRules() {
         // 4.0.0: the line-keeping rules ship on, and the box can take each back by itself (`calm`, a sum: 1 the judge, 2 the second look, 4 the lines that wait)
+        // 4.0.2: more — 8 a failed test asked again while the phone's own bytes pass, 16 a line in use that answers stays (32 is Android's)
         let d = AutoPolicy.default
-        XCTAssertEqual(d.calm, 7); XCTAssertTrue(d.judgeSlow); XCTAssertTrue(d.lookTwice); XCTAssertTrue(d.linesWait)
+        XCTAssertEqual(d.calm, 63); XCTAssertTrue(d.judgeSlow); XCTAssertTrue(d.lookTwice); XCTAssertTrue(d.linesWait)
+        XCTAssertTrue(d.askAgain); XCTAssertTrue(d.answeringStays)
         let off = AutoPolicy.parse("calm=0")
         XCTAssertFalse(off.judgeSlow); XCTAssertFalse(off.lookTwice); XCTAssertFalse(off.linesWait)
+        XCTAssertFalse(off.askAgain); XCTAssertFalse(off.answeringStays)
+        // the box of the day 4.0.2 was built knows the key up to 7: `calm=7` is 4.0.0's own default, and takes 4.0.2's rules back together
+        let as400 = AutoPolicy.parse("calm=7")
+        XCTAssertTrue(as400.judgeSlow); XCTAssertTrue(as400.lookTwice); XCTAssertTrue(as400.linesWait)
+        XCTAssertFalse(as400.askAgain); XCTAssertFalse(as400.answeringStays)
+        XCTAssertTrue(AutoPolicy.parse("calm=15").askAgain); XCTAssertFalse(AutoPolicy.parse("calm=15").answeringStays)
+        XCTAssertTrue(AutoPolicy.parse("calm=23").answeringStays); XCTAssertFalse(AutoPolicy.parse("calm=23").askAgain)
         let noWait = AutoPolicy.parse("calm=3")
         XCTAssertTrue(noWait.judgeSlow); XCTAssertTrue(noWait.lookTwice); XCTAssertFalse(noWait.linesWait)
         let onlyWait = AutoPolicy.parse("calm=4")
         XCTAssertFalse(onlyWait.judgeSlow); XCTAssertFalse(onlyWait.lookTwice); XCTAssertTrue(onlyWait.linesWait)
         XCTAssertTrue(AutoPolicy.parse("calm=2").lookTwice); XCTAssertFalse(AutoPolicy.parse("calm=2").judgeSlow)
-        XCTAssertEqual(AutoPolicy.parse("calm=99").calm, 7); XCTAssertEqual(AutoPolicy.parse("calm=-3").calm, 0); XCTAssertEqual(AutoPolicy.parse("calm=x").calm, 7)
+        XCTAssertEqual(AutoPolicy.parse("calm=99").calm, 63); XCTAssertEqual(AutoPolicy.parse("calm=-3").calm, 0); XCTAssertEqual(AutoPolicy.parse("calm=x").calm, 63)
         // the row the box sends today names no `calm`: everything is in force
-        XCTAssertEqual(AutoPolicy.parse("search=15,sfetch=60,stall=3,timeout=4,stallon=0").calm, 7)
+        XCTAssertEqual(AutoPolicy.parse("search=15,sfetch=60,stall=3,timeout=4,stallon=0").calm, 63)
     }
 
     func testTheBoxCanQuietTheDetectorOfThisVersion() {
