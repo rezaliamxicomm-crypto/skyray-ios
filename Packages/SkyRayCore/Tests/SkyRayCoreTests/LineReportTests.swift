@@ -122,15 +122,20 @@ final class LineReportTests: XCTestCase {
     func testTheReportCarriesWhatTheNewRulesDid() {
         let r = "v=1;t=1700000000;trig=auto;use=FRA2;sw=0;l=FRA2:120"
         // nothing done: nothing added (a box that does not know the key sees the report it always saw)
-        XCTAssertEqual(LineReport.withCalm(r, k: [0, 0, 0]), r)
-        XCTAssertEqual(LineReport.withCalm(r, k: [3, 2, 1]), r + ";k=3/2/1")
-        XCTAssertEqual(LineReport.withCalm(r, k: [0, 0, 4]), r + ";k=0/0/4")
-        XCTAssertEqual(LineReport.withCalm(r, k: [123456, -2, 1]), r + ";k=9999/0/1")        // bounded, never negative
-        XCTAssertEqual(LineReport.withCalm("", k: [1, 1, 1]), "")                              // no report stays none
+        let since: Int64 = 1_764_806_400                                                       // the second the tunnel's engine started
+        XCTAssertEqual(LineReport.withCalm(r, k: [0, 0, 0], since: since), r)
+        // totals since that start, and the start with them: the box takes the last it holds of each start
+        XCTAssertEqual(LineReport.withCalm(r, k: [3, 2, 1], since: since), r + ";k=3/2/1/1764806400")
+        XCTAssertEqual(LineReport.withCalm(r, k: [0, 0, 4], since: since), r + ";k=0/0/4/1764806400")
+        XCTAssertEqual(LineReport.withCalm(r, k: [123456, -2, 1], since: since), r + ";k=9999/0/1/1764806400")   // bounded, never negative
+        XCTAssertEqual(LineReport.withCalm(r, k: [1, 0, 0], since: Int64.max), r + ";k=1/0/0/9999999999")        // a clock gone wild stays ten digits
+        XCTAssertEqual(LineReport.withCalm(r, k: [1, 1, 1], since: 0), r)                      // an engine that never started says nothing
+        XCTAssertEqual(LineReport.withCalm("", k: [1, 1, 1], since: since), "")                // no report stays none
         // the phone's own state and the VPN's follow it as before
-        XCTAssertEqual(LineReport.withVpn(LineReport.withPhone(LineReport.withCalm(r, k: [1, 1, 0]), net: true, lowPower: false), vpnUp: true), r + ";k=1/1/0;net=1;pw=0;on=1")
+        XCTAssertEqual(LineReport.withVpn(LineReport.withPhone(LineReport.withCalm(r, k: [1, 1, 0], since: since), net: true, lowPower: false), vpnUp: true),
+                       r + ";k=1/1/0/1764806400;net=1;pw=0;on=1")
         // …and a kept report told that the network has gone keeps its `k`
-        XCTAssertEqual(LineReport.netGone(r + ";k=1/1/0;net=1;pw=0"), r + ";k=1/1/0;net=0;pw=0")
+        XCTAssertEqual(LineReport.netGone(r + ";k=1/1/0/1764806400;net=1;pw=0"), r + ";k=1/1/0/1764806400;net=0;pw=0")
     }
 
     func testAKeptReportIsToldThatTheNetworkHasGone() {

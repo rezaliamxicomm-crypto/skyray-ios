@@ -82,14 +82,16 @@ public enum LineReport {
     /// tell a phone that is cut from one that was put away. The box ignores a key it does not know. Empty stays empty.
     public static func withVpn(_ report: String, vpnUp: Bool) -> String { report.isEmpty ? "" : report + ";on=" + (vpnUp ? "1" : "0") }
 
-    /// The report with what 4.0.2's rules did since a fetch last carried one — `;k=<asked>/<stayed>/<answering>`: failed tests of
-    /// the line in use asked again because the phone's own bytes were passing; of them the times the line answered and stayed;
-    /// sweeps in which the line in use answered and stayed. Moves that never happened leave no other trace: without this the
-    /// box could not tell whether the rules do anything. Nothing done: nothing added. The box ignores a key it does not know.
-    /// Empty stays empty.
-    public static func withCalm(_ report: String, k: [Int]) -> String {
-        if report.isEmpty || !k.contains(where: { $0 > 0 }) { return report }
-        return report + ";k=" + k.map { String(min(max($0, 0), 9999)) }.joined(separator: "/")
+    /// The report with what 4.0.2's two rules did since the tunnel's engine started — `;k=<asked>/<stayed>/<answering>/<since>`:
+    /// failed tests of the line in use asked again because bytes were coming back through the tunnel; of them the times the
+    /// line answered and stayed; sweeps in which the line in use answered and stayed although another line had answered
+    /// sooner; and the second (epoch) that engine started. TOTALS since then, in every report: the box takes the last it holds
+    /// of each start, so a report carried twice (a fetch that is not ours to clear leaves the header standing) or never
+    /// miscounts nothing. Moves that never happened leave no other trace: without this the box could not tell whether the
+    /// rules do anything. Nothing done: nothing added. The box ignores a key it does not know. Empty stays empty.
+    public static func withCalm(_ report: String, k: [Int], since: Int64) -> String {
+        if report.isEmpty || since <= 0 || !k.contains(where: { $0 > 0 }) { return report }
+        return report + ";k=" + k.map { String(min(max($0, 0), 9999)) }.joined(separator: "/") + "/" + String(min(since, 9_999_999_999))
     }
 
     /// The report as it is kept (3.1.1): with what the phone itself was like WHEN IT WAS MADE — `net` 0 when the phone's own

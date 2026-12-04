@@ -112,11 +112,16 @@ import SkyRayXray
 ///         the failover is set off by a failed probe of the line in use as well, as in every version.
 ///
 ///   - 4.0.2 — a failed test is not yet a failed line (AutoCalm has the field's figures: three moves in four were not one):
-///       · asked again while the phone's own bytes pass: the line in use found no answer in its full window, and in that window
-///         the tunnel handed the phone's apps bytes back (backSince, AutoCalm.carried) — it is asked once more, alone, with
-///         the full window, before the failover's race (silentProbe); it answers: nothing happened;
+///       · asked again while bytes come back: the line in use found no answer in its full window, and in that window the
+///         tunnel handed the phone's apps bytes back (backSince, AutoCalm.carried) — it is asked once more, alone, with the
+///         full window, BEFORE the failure is recorded, shown, reported or decided on (askAgain); it answers: the step reads
+///         as if the first test had. One second question for a run of failures, not one per test — so no wake has to be
+///         longer than it had to be before;
+///       · the pass's end no longer gets ahead of the failover: a line in use that failed the pass's last step used to be left
+///         at once by the steady decision — no race, no judgment of the line left (stepDone says how);
 ///       · a line in use that answers stays: the sweep no longer leaves it for a line that answered sooner (sweptOn);
-///       · each has its bit in `calm` (8, 16), and what they did rides to the box in the report's `k` (calmK).
+///       · the two rules have their bits in `calm` (8, 16), and what they did rides to the box in the report's `k` — totals
+///         since this engine started, with the second it started (calmK, calmSince).
 ///
 /// Nobody picks a line by hand any more (2.0.0): the customer sees no line name, only the latency.
 /// All state lives on the provider's queue; the measurements themselves run off it and come back to it.
@@ -254,11 +259,14 @@ final class AutoEngine {
     private var expired = false                       // the box said the subscription ended: nothing to look for until a fetch answers again
     private var recentCurrent: [(ms: Int64, at: Double)] = []   // the line in use's last good readings: the chip shows the best within steadyWindow (2.1.3)
     private var deadPulledFor: Hint?                  // the advice the line in use was last judged against (once per advice)
-    // 4.0.2 — what the report's `k` carries to the box until a fetch has taken it: [0] failed tests of the line in use asked
-    // again because the phone's own bytes were passing, [1] of them the times the line answered and stayed, [2] sweeps in which
-    // the line in use answered and stayed
+    // 4.0.2 — what the two rules did since this engine started, for the report's `k`: [0] failed tests of the line in use asked
+    // again, [1] of them the times the line answered and stayed, [2] sweeps in which the line in use answered and stayed although
+    // another line had answered sooner. Totals, sent with every report together with the second this engine started (calmSince):
+    // the box takes the last it holds of each start, so a report that is carried twice, or never, miscounts nothing (what an
+    // engine counted after its last report goes with it)
     private var calmK = [0, 0, 0]
-    private var reportedK = [0, 0, 0]                 // …as the stored report header carries them
+    private var calmSince: Int64 = 0
+    private var askedAgain: String?                   // 4.0.2: the line that has had its second question in this run of failures (askAgain) — an answer of it, a move or another network ends the run
 
     private static let tick: TimeInterval = 1
     private static let samplesKept = 32
@@ -348,6 +356,7 @@ final class AutoEngine {
             }
         }
         startedAt = AutoEngine.mono(); lastPassWall = Date()
+        calmSince = Int64(AutoEngine.wall())                    // 4.0.2: the report's `k` counts from here
         stallQuietUntil = startedAt + AutoEngine.stallAfterSwitch   // 3.1.1: a tunnel's first seconds are no measure — every app dials at once, and nothing has answered yet
         schedule.start(now: startedAt, order: order(), delay: AutoEngine.startDelay)   // the first probe two seconds on, when the tunnel has settled (2.1.1)
         log.info("auto: \(lines.count) lines behind the balancer, on \(name(current)); network \(network), \(health.entries.count) lines remembered\(hint.map { ", the box advises \($0.order.count) (\($0.dead.count) dead\($0.outage ? ", outage" : ""))" } ?? ""); a pass every \(policy.roundSec) s, the first at \(policy.firstPaceSec) s a step")
@@ -456,6 +465,7 @@ final class AutoEngine {
         if signature != network {
             store.saveLineHealth(health, on: network)
             network = signature
+            askedAgain = nil                              // 4.0.2: a run of failures on the old network says nothing here
             connectPullDue = true                         // the first impression on the new network (2.1.2)
             health = store.lineHealth(on: network)
             let labels = lines.map { $0.label }
@@ -706,7 +716,8 @@ final class AutoEngine {
 
     /// One step of the trickle (one line; two in the first pass): measured, recorded; the first pass may correct the
     /// start once; a wrapped rotation is a pass — the steady decision and the report. The line in use failing its
-    /// full-window probe here is a failover.
+    /// full-window probe here is a failover — once it has been asked again (4.0.2, askAgain), and before the pass's end can
+    /// take it for a line to leave (stepDone).
     private func probeLines(_ ids: [String]) {
         let which = ids.compactMap { line($0) }
         guard !which.isEmpty else { return }
@@ -719,37 +730,62 @@ final class AutoEngine {
         measureOnce(which, concurrency: which.count, url: url, timeoutMs: timeout) { [weak self] out in
             guard let self = self else { return }
             guard let out = out else { self.measuring = false; return }   // no measurement (3.1.2: the phone slept under it): the step stays due
-            let backBytes = self.backSince(back0)               // 4.0.2: what the phone's own apps got back while this was measured
+            let backBytes = self.backSince(back0)               // 4.0.2: what the tunnel handed back to the phone's apps while this was measured
             if scout {
                 let back = out.values.contains { $0 > 0 }
                 self.schedule.fallback = AutoSchedule.nextFallback(current: true, targetAnswered: back, fallbackAnswered: false)
                 if back { self.log.info("auto: the probe target answers again; measuring against it") }
             }
-            self.record(out, which: which)
-            self.probesThisPass += which.count
-            let now = AutoEngine.mono()
-            let wall = AutoEngine.wall()
-            let due: (String) -> Bool = { id in self.health.due(self.label(id), now: wall) }
-            let passEnd = self.schedule.probed(now: now, ids: which.map { $0.id }, policy: self.policy, draw: Double.random(in: 0..<1), active: self.activeCount(due))
-            self.measuring = false
-            if first, self.decide(.first, reason: "first pass") { self.movedInPass = true }
-            if passEnd { self.passEnded(first: first) }
-            // the line in use not answering is a failover — and so is its answer within a minute of a pull that carried nothing
-            // (3.1.2): the failover that pull began may have been slept under, and this probe is what stands in for it
-            if which.contains(where: { $0.id == self.current }), !self.answers(out, self.current) {
-                let how = (out[self.current] ?? -1) < 0 ? "did not answer its probe" : "answers, and carried nothing a moment ago"
-                self.log.warn("auto: \(self.name(self.current)) \(how)")
-                self.silentProbe(self.current, failed: (out[self.current] ?? -1) < 0, backBytes: backBytes)
+            // 4.0.2 — the line in use found no answer in its full window: asked again first, before the failure is recorded, shown on
+            // the chip, reported or decided on. (Not in the first pass: its window is the short one, and its one correction of the
+            // start is its own rule.)
+            let inUse = self.current
+            if !first, (out[inUse] ?? 0) < 0, self.asksAgain(inUse, backBytes: backBytes), let cur = self.line(inUse) {
+                self.askAgain(cur, backBytes: backBytes) { [weak self] ms in
+                    var read = out
+                    if let ms = ms { read[inUse] = ms }
+                    self?.stepDone(which, out: read, first: first)
+                }
                 return
             }
-            self.updateSearching()
+            self.stepDone(which, out: out, first: first)
         }
     }
 
+    /// The step's end: recorded; the first pass's one correction; the pass's end when the rotation wrapped; and the line in use
+    /// still without an answer is the failover's — its race, its proof, the judgment of the line left, its own report and fetch.
+    /// 4.0.2: …also when this step ends the pass. Until 4.0.0 the pass's end came first, and its steady decision — which leaves
+    /// a failed line in use at once for the best line by its last reading (AutoDecision.target) — moved new connections on the
+    /// one failed test: no race, no judgment, the line held as failed and reported so. That was every failed test of a line in
+    /// use that happened to be the pass's last.
+    private func stepDone(_ which: [Line], out: [String: Int64], first: Bool) {
+        record(out, which: which)
+        probesThisPass += which.count
+        let now = AutoEngine.mono()
+        let wall = AutoEngine.wall()
+        let due: (String) -> Bool = { id in self.health.due(self.label(id), now: wall) }
+        let passEnd = schedule.probed(now: now, ids: which.map { $0.id }, policy: policy, draw: Double.random(in: 0..<1), active: activeCount(due))
+        measuring = false
+        if first, decide(.first, reason: "first pass") { movedInPass = true }
+        // the line in use not answering is a failover — and so is its answer within a minute of a pull that carried nothing
+        // (3.1.2): the failover that pull began may have been slept under, and this probe is what stands in for it
+        let probed = which.contains(where: { $0.id == current })
+        let silent = probed && !answers(out, current)
+        if passEnd { passEnded(first: first, steady: !(probed && (out[current] ?? 0) < 0)) }
+        if silent {
+            let how = (out[current] ?? -1) < 0 ? "did not answer its probe" : "answers, and carried nothing a moment ago"
+            log.warn("auto: \(name(current)) \(how)")
+            failover(reason: "probe")
+            return
+        }
+        updateSearching()
+    }
+
     /// A pass is over, by its last probe or by a tail of lines waiting their retry: the steady decision, the report, the
-    /// rate window, the memory saved.
-    private func passEnded(first: Bool) {
-        if !first, decide(.passEnd, reason: "pass end") { movedInPass = true }
+    /// rate window, the memory saved. `steady` false (4.0.2): no steady decision this time — the line in use has just failed
+    /// the pass's last step, and the failover that follows is what decides.
+    private func passEnded(first: Bool, steady: Bool = true) {
+        if !first, steady, decide(.passEnd, reason: "pass end") { movedInPass = true }
         report(trigger: first ? "first" : "auto", switched: movedInPass)
         movedInPass = false
         passRateKbps = 0
@@ -760,7 +796,7 @@ final class AutoEngine {
     }
 
     /// The line in use's own probe (every currentSec while the app is on screen, and once when traffic returns): its
-    /// number to the chip; a full-window failure, the failover.
+    /// number to the chip; a full-window failure, the failover — once it has been asked again (4.0.2, askAgain).
     private func probeCurrentLine() {
         guard let l = line(current) else { return }
         measuring = true
@@ -768,7 +804,7 @@ final class AutoEngine {
         measureOnce([l], concurrency: 1, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] out in
             guard let self = self else { return }
             guard let out = out else { self.measuring = false; return }   // no measurement (3.1.2: the phone slept under it): the probe stays due
-            let backBytes = self.backSince(back0)               // 4.0.2: what the phone's own apps got back while this was measured
+            let backBytes = self.backSince(back0)               // 4.0.2: what the tunnel handed back to the phone's apps while this was measured
             if (out[l.id] ?? -1) < 0, !self.firstReading, !self.earlyRetried, AutoEngine.mono() - self.startedAt < AutoEngine.earlyRetryWindow {
                 // the first probe after Connect ran on a tunnel still settling: once more in a second, nothing held against the line (2.1.1)
                 self.earlyRetried = true
@@ -777,55 +813,77 @@ final class AutoEngine {
                 self.log.info("auto: \(l.remark) gave no answer right after Connect; once more in a second")
                 return
             }
-            self.record(out, which: [l])
-            self.schedule.currentProbed(now: AutoEngine.mono(), policy: self.policy)
-            self.measuring = false
-            if !self.answers(out, l.id) {                        // no answer — or one within a minute of a pull that carried nothing (3.1.2, as in the trickle)
-                let how = (out[l.id] ?? -1) < 0 ? "did not answer its probe" : "answers, and carried nothing a moment ago"
-                self.log.warn("auto: \(l.remark) \(how)")
-                self.silentProbe(l.id, failed: (out[l.id] ?? -1) < 0, backBytes: backBytes)
+            // 4.0.2: no answer in the full window — asked again first, before the failure is recorded or shown
+            if (out[l.id] ?? 0) < 0, l.id == self.current, self.asksAgain(l.id, backBytes: backBytes) {
+                self.askAgain(l, backBytes: backBytes) { [weak self] ms in
+                    var read = out
+                    if let ms = ms { read[l.id] = ms }
+                    self?.currentProbed(l, out: read)
+                }
+                return
             }
+            self.currentProbed(l, out: out)
         }
     }
 
-    /// How much has come back for the phone's own apps through the tunnel since `before` (a reading of the sessions' TCP payload,
-    /// `payload().down`: what the tunnel handed back to the apps — the engine's own requests do not pass it). -1 when the
-    /// counters began again meanwhile (4.0.2).
+    private func currentProbed(_ l: Line, out: [String: Int64]) {
+        record(out, which: [l])
+        schedule.currentProbed(now: AutoEngine.mono(), policy: policy)
+        measuring = false
+        // no answer — or one within a minute of a pull that carried nothing (3.1.2, as in the trickle). (4.0.2: nothing when new
+        // connections moved under the probe — another network —: that line is no longer the one in use)
+        guard l.id == current, !answers(out, l.id) else { return }
+        let how = (out[l.id] ?? -1) < 0 ? "did not answer its probe" : "answers, and carried nothing a moment ago"
+        log.warn("auto: \(l.remark) \(how)")
+        failover(reason: "probe")
+    }
+
+    /// How much the tunnel has handed back to the phone's apps since `before` (a reading of the sessions' TCP payload,
+    /// `payload().down`; the engine's own requests do not pass it). Everything the tunnel carries is in it: also what the
+    /// routing sends past the lines (Iranian sites and addresses, the local network), and what still comes on connections
+    /// opened on a line left earlier or before a reload. -1 when the counters began again meanwhile (4.0.2).
     private func backSince(_ before: Int64) -> Int64 {
         let now = payload().down
         return now >= before ? now - before : -1
     }
 
-    /// 4.0.2 — a failed test is asked again while the phone's own bytes pass. The line in use (`id`) has just found no answer in
-    /// its full window (`failed`; false: it answered within a minute of a pull that carried nothing — no test to ask again);
-    /// `backBytes` came back for the phone's own apps through the tunnel in that same window. Bytes were passing
-    /// (AutoCalm.carried): the line is asked once more, alone, with the full window, before the failover's race — it answers:
-    /// nothing happened, its answer is kept and the failure the first probe left on it is gone; silent again: the failover as
-    /// it always went. No bytes passing, or the box says no (`calm` without 8): the failover at once, as until 4.0.0.
-    /// `currentFailed`: as failover's. The bytes may have come on connections that sit on a line left a while ago — which is
-    /// why they buy a second question and not a verdict.
-    private func silentProbe(_ id: String, failed: Bool, backBytes: Int64, currentFailed: Bool = false) {
-        guard id == current, let cur = line(id), !stopped else { return }   // new connections have moved meanwhile (the pass's own decision): that line is no longer the one in use
-        guard failed, !measuring, AutoCalm.carried(backBytes: backBytes), livePolicy().askAgain else {
-            failover(reason: "probe", currentFailed: currentFailed)
-            return
-        }
+    /// 4.0.2 — is a failed test of the line in use (`id`) to be asked again? It found no answer in its full window while the
+    /// tunnel handed the phone's apps `backBytes` in that same window. Yes when that is enough (AutoCalm.carried) — unless
+    /// the box says no (`calm` without 8), its pull failed a moment ago (an answer would count for nothing), or it has had its
+    /// question in this run of failures and has not answered since (`askedAgain`: one second question, not one for every test).
+    ///
+    /// What the bytes are and are not: everything the tunnel handed back (backSince) — not only what came through this line.
+    /// So a line that is really dead is asked again too, while Iranian sites or old connections on another line still feed
+    /// the phone, and is left one window later than it used to be. That is the rule's price, and the reason the bytes buy a
+    /// question and never a verdict.
+    private func asksAgain(_ id: String, backBytes: Int64) -> Bool {
+        AutoCalm.carried(backBytes: backBytes) && askedAgain != id && !pullFailedNow(id) && livePolicy().askAgain
+    }
+
+    /// …the question: the line alone, the full window, BEFORE the failure is recorded, shown, reported or decided on.
+    /// `completion(ms)`: its answer when it answered — the step then reads as if the first test had. nil when it stayed
+    /// silent, when new connections moved meanwhile (another network), or when the phone slept under the question: no
+    /// measurement then, and everything goes on as it did until 4.0.0 — the first test stands, the failover's race follows,
+    /// and the line is not asked a third time in this run of failures, so that no wake has to be longer than it had to be
+    /// before. (The first form of this rule asked AFTER the failure was recorded: the chip went red for the length of the
+    /// question, and a pass that ended on that step moved before it was asked.)
+    private func askAgain(_ cur: Line, backBytes: Int64, completion: @escaping (Int64?) -> Void) {
+        askedAgain = cur.id
         calmK[0] += 1
-        log.info("auto: \(cur.remark) gave no answer while \(backBytes / 1024) kB came back for the phone's own apps: asked once more before anything is built on it")
+        log.info("auto: \(cur.remark) gave no answer while \(backBytes / 1024) kB came back through the tunnel: asked once more before anything is built on it")
         measuring = true
         measureOnce([cur], concurrency: 1, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] again in
             guard let self = self else { return }
             self.measuring = false
             guard !self.stopped else { return }
-            guard let again = again else { return }             // no measurement (the phone slept under it): nothing is built on the first one either — the probe after the wake stands in
-            if self.answers(again, cur.id) {
-                self.record(again, which: [cur], condemn: false)    // its answer is kept, and the failure the first probe left on it is gone
-                self.calmK[1] += 1
-                self.log.info("auto: \(cur.remark) answers the second time (\(again[cur.id] ?? 0) ms): staying")
+            guard let ms = again?[cur.id], ms > 0, cur.id == self.current else {
+                if again != nil { self.log.warn("auto: \(cur.remark) is silent a second time") }
+                completion(nil)
                 return
             }
-            self.log.warn("auto: \(cur.remark) is silent a second time")
-            self.failover(reason: "probe", currentFailed: currentFailed)
+            self.calmK[1] += 1
+            self.stay(cur, reason: "asked again", within: Int(ms))   // a verdict held a moment ago is answered with it, and the alarm rests a minute — as after the race this line would have won
+            completion(ms)
         }
     }
 
@@ -1172,12 +1230,12 @@ final class AutoEngine {
             // whatever margin: one move in three, and each of them off a line that had just answered. A better line is the
             // latency rule's business — a lead that lasts, measured together — not a failover's. (The box's way back, `calm`
             // without 16: a faster line that is proved to carry takes over, as before.)
+            let mine = out[cur.id] ?? Int64.max
             if livePolicy().answeringStays {
-                calmK[2] += 1
+                if alive.contains(where: { (out[$0.id] ?? Int64.max) < mine }) { calmK[2] += 1 }   // counted where another line had answered sooner: until 4.0.0 that one was pulled, and taken when it carried
                 stay(cur, reason: reason, within: timeout)
                 return
             }
-            let mine = out[cur.id] ?? Int64.max
             moveToFirstThatCarries(cur: cur, answered: alive.filter { (out[$0.id] ?? Int64.max) < mine }, why: why, curAlive: true) { [weak self] moved in
                 guard let self = self, !moved else { return }
                 self.stallQuietUntil = AutoEngine.mono() + AutoEngine.stallFalseAlarmRest
@@ -1602,6 +1660,7 @@ final class AutoEngine {
                 results[id] = ms
                 noted.remove(id)
                 health.ok(label(id), ms: ms, now: wall)
+                if id == askedAgain { askedAgain = nil }       // 4.0.2: it answers — the run of failures is over, and the next one has its question again
                 if id == current {
                     firstReading = true
                     recentCurrent.append((ms, AutoEngine.mono()))
@@ -1644,6 +1703,7 @@ final class AutoEngine {
             return false
         }
         current = id
+        askedAgain = nil                                       // 4.0.2: another line in use: whatever run of failures there was is over
         passRateKbps = 0
         recentCurrent.removeAll()
         // 3.1.1: what is open stays on the line that was left, and may go on asking it in vain: that is no stall of this one
@@ -1672,11 +1732,23 @@ final class AutoEngine {
             guard let self = self else { return }
             self.measuring = false
             guard let out = out else { return }                 // no measurement (3.1.2: the phone slept under it): no move on the numbers taken apart
-            let backBytes = self.backSince(back0)               // 4.0.2: what the phone's own apps got back while the two were measured
+            let backBytes = self.backSince(back0)               // 4.0.2: what the tunnel handed back to the phone's apps while the two were measured
+            // 4.0.2 — the line in use failed in the look (a full window, at a pass's end): asked again first. It answers: its answer
+            // is kept and nothing moves this pass — the two numbers were not taken together after all
+            if phase != .first, curLine.id == self.current, (out[curLine.id] ?? 0) < 0, self.asksAgain(curLine.id, backBytes: backBytes) {
+                self.askAgain(curLine, backBytes: backBytes) { [weak self] ms in
+                    guard let self = self else { return }
+                    var read = out
+                    if let ms = ms { read[curLine.id] = ms }
+                    self.record(read, which: [curLine, candLine])
+                    if ms == nil, (self.results[self.current] ?? 0) < 0 { self.failover(reason: "probe", currentFailed: true) }
+                }
+                return
+            }
             self.record(out, which: [curLine, candLine])
             self.log.info("auto: a second look, together: \(curLine.remark)=\(self.results[curLine.id] ?? 0) \(candLine.remark)=\(self.results[candLine.id] ?? 0) (apart they read \(before.0) and \(before.1))")
             if (self.results[self.current] ?? 0) < 0 {           // the line in use failed in the look: the failover's own path (its fetch, its report)
-                self.silentProbe(self.current, failed: true, backBytes: backBytes, currentFailed: true)   // 4.0.2: asked again first while the phone's own bytes pass
+                self.failover(reason: "probe", currentFailed: true)
                 return
             }
             if self.decideNow(phase, reason: reason, lookedAt: stale.id) {   // a move made here without a pull: reported like one made with it
@@ -1852,8 +1924,6 @@ final class AutoEngine {
         if store.tunnelState.lineReport == nil {              // the fetch spent the header: the pulls it carried are delivered
             pulls.removeFirst(min(reportedPulls, pulls.count))
             reportedPulls = 0
-            for i in calmK.indices { calmK[i] = max(0, calmK[i] - reportedK[i]) }   // 4.0.2: …and so is what the header's `k` said
-            reportedK = [0, 0, 0]
         }
         if expired {
             expired = false
@@ -1922,9 +1992,9 @@ final class AutoEngine {
                                       results: lines.map { ($0.remark, probedSinceReport.contains($0.id) ? (results[$0.id] ?? 0) : 0) }, rateKbps: passRateKbps,
                                       colds: coldByRemark, pulls: pulled)
         if let h = header {
-            let k = calmK                                         // 4.0.2: what the new rules did since a fetch last carried a report
-            let kept = LineReport.withPhone(LineReport.withCalm(h, k: k), net: !networkDown, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)   // 3.1.1: what the phone itself was like
-            store.updateTunnelState { $0.lineReport = kept }; probedSinceReport.removeAll(); reportedPulls = pulled.count; reportedK = k
+            // 4.0.2: with what the two rules did since this engine started — totals, so that the box may take the last of each start
+            let kept = LineReport.withPhone(LineReport.withCalm(h, k: calmK, since: calmSince), net: !networkDown, lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled)   // 3.1.1: what the phone itself was like
+            store.updateTunnelState { $0.lineReport = kept }; probedSinceReport.removeAll(); reportedPulls = pulled.count
         }   // the header is replaced at every pass end: the pulls stay until a fetch has carried one (onFetched)
     }
 

@@ -44,10 +44,13 @@ import Foundation
 /// Other phones on the same network testing the same line within ten minutes had their answer 94 times in 96. Two more
 /// rules:
 ///
-///  - **a test is asked again while the phone's own bytes pass** (`carried`) — the line in use found no answer in its
-///    full window, and in that very window the phone's apps got bytes back through the tunnel: the test is taken once
-///    more, alone, before the failover's race, and a line that answers then never left. Silent twice, the failover goes
-///    on as it did;
+///  - **a test is asked again while bytes come back through the tunnel** (`carried`) — the line in use found no answer
+///    in its full window, and in that very window the tunnel handed the phone's apps bytes back: the test is taken once
+///    more, alone, before anything is recorded or decided on it, and a line that answers then never left. Silent twice,
+///    the failover goes on as it did. The counter cannot tell this line's bytes from the rest — what the routing sends
+///    past the lines (Iranian sites, the local network) and what still comes on connections opened on a line left
+///    earlier are in it — so a line that is really dead is asked again too while such bytes pass, and left one window
+///    later than before: the rule's price, and the reason the bytes buy a question and never a verdict;
 ///  - **a line in use that answers stays** — the sweep ("every line at once") used to leave an answering line for any
 ///    line that had answered sooner, by whatever margin: that was the one move in three. A better line is the latency
 ///    rule's business (a lead that lasts, measured together), not a failover's.
@@ -108,10 +111,11 @@ public enum AutoCalm {
     /// handshake's worth and more; less is a keep-alive or a push that says nothing.
     public static let carryMinBytes: Int64 = 4_096
 
-    /// 4.0.2 — the line in use found no answer in its full window while `backBytes` came back for the phone's own apps through
-    /// the tunnel in that same window (the sessions' TCP payload: what the tunnel handed back to the apps, not the engine's own
-    /// requests). Then the test is not believed yet: it is asked once more, alone, before anything is built on it. The bytes
-    /// may have come on connections opened on a line the phone left a while ago, or on a line that lets old connections live
-    /// and takes no new one — which is why they buy one more question and not a verdict.
+    /// 4.0.2 — the line in use found no answer in its full window while the tunnel handed the phone's apps `backBytes` in that
+    /// same window (the sessions' TCP payload: what the tunnel gave back to the apps, not the engine's own requests). Then the
+    /// test is not believed yet: it is asked once more, alone, before anything is built on it. The bytes may have come past
+    /// the lines altogether (the routing sends Iranian sites and the local network direct), on connections opened on a line
+    /// the phone left a while ago, or on a line that lets old connections live and takes no new one — which is why they buy
+    /// one more question and not a verdict.
     public static func carried(backBytes: Int64) -> Bool { backBytes >= carryMinBytes }
 }
