@@ -757,7 +757,9 @@ final class AutoEngine {
     /// 4.0.2: …also when this step ends the pass. Until 4.0.0 the pass's end came first, and its steady decision — which leaves
     /// a failed line in use at once for the best line by its last reading (AutoDecision.target) — moved new connections on the
     /// one failed test: no race, no judgment, the line held as failed and reported so. That was every failed test of a line in
-    /// use that happened to be the pass's last.
+    /// use that happened to be the pass's last — seldom, by the look of it: a round takes the lines known good first, and of the
+    /// 733 round-end reports that reached the box in the four days before this was written none showed such a move (a sample:
+    /// a round's report reaches the box only when a fetch comes before the next round's).
     private func stepDone(_ which: [Line], out: [String: Int64], first: Bool) {
         record(out, which: which)
         probesThisPass += which.count
