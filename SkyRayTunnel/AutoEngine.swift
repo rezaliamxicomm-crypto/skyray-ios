@@ -737,10 +737,11 @@ final class AutoEngine {
                 if back { self.log.info("auto: the probe target answers again; measuring against it") }
             }
             // 4.0.2 — the line in use found no answer in its full window: asked again first, before the failure is recorded, shown on
-            // the chip, reported or decided on. (Not in the first pass: its window is the short one, and its one correction of the
-            // start is its own rule.)
+            // the chip, reported or decided on. Not in the first pass (its window is the short one, and its one correction of the
+            // start is its own rule), and not in the scout's step (that probe asks a target known to be down: it says nothing of
+            // the line, and the question — which goes to the fallback — would count an answer that was never in doubt).
             let inUse = self.current
-            if !first, (out[inUse] ?? 0) < 0, self.asksAgain(inUse, backBytes: backBytes), let cur = self.line(inUse) {
+            if !first, !scout, (out[inUse] ?? 0) < 0, self.asksAgain(inUse, backBytes: backBytes), let cur = self.line(inUse) {
                 self.askAgain(cur, backBytes: backBytes) { [weak self] ms in
                     var read = out
                     if let ms = ms { read[inUse] = ms }
@@ -769,12 +770,12 @@ final class AutoEngine {
         let passEnd = schedule.probed(now: now, ids: which.map { $0.id }, policy: policy, draw: Double.random(in: 0..<1), active: activeCount(due))
         measuring = false
         if first, decide(.first, reason: "first pass") { movedInPass = true }
+        let failed = (out[current] ?? 0) < 0                    // the line in use was probed in this step and found no answer
+        if passEnd { passEnded(first: first, steady: !failed) }
         // the line in use not answering is a failover — and so is its answer within a minute of a pull that carried nothing
-        // (3.1.2): the failover that pull began may have been slept under, and this probe is what stands in for it
-        let probed = which.contains(where: { $0.id == current })
-        let silent = probed && !answers(out, current)
-        if passEnd { passEnded(first: first, steady: !(probed && (out[current] ?? 0) < 0)) }
-        if silent {
+        // (3.1.2): the failover that pull began may have been slept under, and this probe is what stands in for it. Read after
+        // the pass's end, as it always was: where the pass's end moved new connections, it is the line just taken that is asked
+        if which.contains(where: { $0.id == current }), !answers(out, current) {
             let how = (out[current] ?? -1) < 0 ? "did not answer its probe" : "answers, and carried nothing a moment ago"
             log.warn("auto: \(name(current)) \(how)")
             failover(reason: "probe")
@@ -815,8 +816,10 @@ final class AutoEngine {
                 self.log.info("auto: \(l.remark) gave no answer right after Connect; once more in a second")
                 return
             }
-            // 4.0.2: no answer in the full window — asked again first, before the failure is recorded or shown
-            if (out[l.id] ?? 0) < 0, l.id == self.current, self.asksAgain(l.id, backBytes: backBytes) {
+            // 4.0.2: no answer in the full window — asked again first, before the failure is recorded or shown. Not while the
+            // first pass runs (after Connect, a network change, a wake on an old picture): a start on a dead line is to be left
+            // as fast as it always was
+            if (out[l.id] ?? 0) < 0, l.id == self.current, self.schedule.phase != .first, self.asksAgain(l.id, backBytes: backBytes) {
                 self.askAgain(l, backBytes: backBytes) { [weak self] ms in
                     var read = out
                     if let ms = ms { read[l.id] = ms }
@@ -841,7 +844,7 @@ final class AutoEngine {
     }
 
     /// How much the tunnel has handed back to the phone's apps since `before` (a reading of the sessions' TCP payload,
-    /// `payload().down`; the engine's own requests do not pass it). Everything the tunnel carries is in it: also what the
+    /// `payload().down` — the same reading as Android's; the engine's own requests do not pass it). Everything the tunnel carries is in it: also what the
     /// routing sends past the lines (Iranian sites and addresses, the local network), and what still comes on connections
     /// opened on a line left earlier or before a reload. -1 when the counters began again meanwhile (4.0.2).
     private func backSince(_ before: Int64) -> Int64 {
@@ -853,6 +856,7 @@ final class AutoEngine {
     /// tunnel handed the phone's apps `backBytes` in that same window. Yes when that is enough (AutoCalm.carried) — unless
     /// the box says no (`calm` without 8), its pull failed a moment ago (an answer would count for nothing), or it has had its
     /// question in this run of failures and has not answered since (`askedAgain`: one second question, not one for every test).
+    /// The callers leave it out while the first pass runs and in the scout's step.
     ///
     /// What the bytes are and are not: everything the tunnel handed back (backSince) — not only what came through this line.
     /// So a line that is really dead is asked again too, while Iranian sites or old connections on another line still feed
@@ -863,12 +867,15 @@ final class AutoEngine {
     }
 
     /// …the question: the line alone, the full window, BEFORE the failure is recorded, shown, reported or decided on.
-    /// `completion(ms)`: its answer when it answered — the step then reads as if the first test had. nil when it stayed
-    /// silent, when new connections moved meanwhile (another network), or when the phone slept under the question: no
-    /// measurement then, and everything goes on as it did until 4.0.0 — the first test stands, the failover's race follows,
-    /// and the line is not asked a third time in this run of failures, so that no wake has to be longer than it had to be
-    /// before. (The first form of this rule asked AFTER the failure was recorded: the chip went red for the length of the
-    /// question, and a pass that ended on that step moved before it was asked.)
+    /// `completion(ms)`: its answer when it answered — the step then reads as if the first test had; nil when it stayed
+    /// silent — the first test stands, and everything goes on as it did until 4.0.0. NO completion at all when the phone
+    /// slept under the question, or when it was overtaken (the engine stopped; new connections moved to another line —
+    /// another network): the whole step is void, as a measurement slept under always was — nothing is recorded and nothing
+    /// follows; awake again the line in use is probed first (measureOnce has asked for that), and that probe decides, with
+    /// no second question (`askedAgain` stays), so that no wake has to be longer than it had to be before. (The first form
+    /// of this rule asked AFTER the failure was recorded: the chip went red for the length of the question, and a pass that
+    /// ended on that step moved before it was asked. The second form let a question slept under go on to the failover's
+    /// race at the wake, on a failure from before the sleep: until 4.0.0 a failover slept under was dropped.)
     private func askAgain(_ cur: Line, backBytes: Int64, completion: @escaping (Int64?) -> Void) {
         askedAgain = cur.id
         calmK[0] += 1
@@ -877,9 +884,9 @@ final class AutoEngine {
         measureOnce([cur], concurrency: 1, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] again in
             guard let self = self else { return }
             self.measuring = false
-            guard !self.stopped else { return }
-            guard let ms = again?[cur.id], ms > 0, cur.id == self.current else {
-                if again != nil { self.log.warn("auto: \(cur.remark) is silent a second time") }
+            guard !self.stopped, let again = again, cur.id == self.current else { return }   // void: slept under, stopped, or overtaken (above)
+            guard let ms = again[cur.id], ms > 0 else {
+                self.log.warn("auto: \(cur.remark) is silent a second time")
                 completion(nil)
                 return
             }
