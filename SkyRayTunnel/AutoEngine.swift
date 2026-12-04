@@ -869,8 +869,8 @@ final class AutoEngine {
     /// …the question: the line alone, the full window, BEFORE the failure is recorded, shown, reported or decided on.
     /// `completion(ms)`: its answer when it answered — the step then reads as if the first test had; nil when it stayed
     /// silent — the first test stands, and everything goes on as it did until 4.0.0. NO completion at all when the phone
-    /// slept under the question, or when it was overtaken (the engine stopped; new connections moved to another line —
-    /// another network): the whole step is void, as a measurement slept under always was — nothing is recorded and nothing
+    /// slept under the question, or when it was overtaken (the engine stopped; new connections moved to another line; the
+    /// network changed under it): the whole step is void, as a measurement slept under always was — nothing is recorded and nothing
     /// follows; awake again the line in use is probed first (measureOnce has asked for that), and that probe decides, with
     /// no second question (`askedAgain` stays), so that no wake has to be longer than it had to be before. (The first form
     /// of this rule asked AFTER the failure was recorded: the chip went red for the length of the question, and a pass that
@@ -878,13 +878,16 @@ final class AutoEngine {
     /// race at the wake, on a failure from before the sleep: until 4.0.0 a failover slept under was dropped.)
     private func askAgain(_ cur: Line, backBytes: Int64, completion: @escaping (Int64?) -> Void) {
         askedAgain = cur.id
-        calmK[0] += 1
         log.info("auto: \(cur.remark) gave no answer while \(backBytes / 1024) kB came back through the tunnel: asked once more before anything is built on it")
         measuring = true
+        let netAt = schedule.lastNetworkAt                      // a network event under the question voids it (below)
         measureOnce([cur], concurrency: 1, url: schedule.fallback ? Etha.probeFallbackURL : Etha.probeURL, timeoutMs: policy.probeTimeoutSec * 1000) { [weak self] again in
             guard let self = self else { return }
             self.measuring = false
-            guard !self.stopped, let again = again, cur.id == self.current else { return }   // void: slept under, stopped, or overtaken (above)
+            // void: slept under, stopped, or overtaken — new connections on another line, or the network changed under the question
+            // (the line may be the same: what was measured belongs to the network that is gone, and its pass was begun again)
+            guard !self.stopped, let again = again, cur.id == self.current, self.schedule.lastNetworkAt == netAt else { return }
+            self.calmK[0] += 1                                   // counted when it was really asked: a void question is none
             guard let ms = again[cur.id], ms > 0 else {
                 self.log.warn("auto: \(cur.remark) is silent a second time")
                 completion(nil)
